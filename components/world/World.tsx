@@ -3,9 +3,10 @@ import { Canvas, useFrame, useLoader, useThree, type ThreeEvent } from "@react-t
 import { PerformanceMonitor, useGLTF } from "@react-three/drei";
 import { Bloom, DepthOfField, EffectComposer, Noise, SMAA, ToneMapping, Vignette } from "@react-three/postprocessing";
 import { BlendFunction, ToneMappingMode, type DepthOfFieldEffect } from "postprocessing";
-import { Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import * as THREE from "three";
 import { computeStops, curveSlope, curveX, panels, smooth } from "@/lib/street";
+import { isChristmas } from "@/lib/season";
 import { enter, getVisit, inShop, isShop, type ShopId } from "@/lib/visit";
 import { CHAPTERS, world } from "@/lib/world";
 import Glass from "./Glass";
@@ -15,6 +16,9 @@ import Boards, { boardPose } from "./Boards";
 import { DETAIL_LAYER, prepareStreet } from "./materials";
 import { linkFor, panelTexture, type Fonts } from "./panels";
 import { AWAKE, powerAt, pulse } from "./pulse";
+
+/** Chargé seulement pendant les fêtes. */
+const Christmas = lazy(() => import("./Christmas"));
 
 const FOG = "#4a4266";
 /** Au-dessus de 1, le panneau rayonne légèrement (bloom) tout en restant lisible. */
@@ -342,6 +346,11 @@ function Ready({ onReady }: { onReady: () => void }) {
 export default function World({ lite, fonts, onReady }: { lite: boolean; fonts: Fonts; onReady: () => void }) {
   const [dpr, setDpr] = useState(() => Math.min(window.devicePixelRatio, lite ? 1.5 : 1.75));
   const [effects, setEffects] = useState(!lite);
+  const [snow] = useState(() => {
+    const on = isChristmas();
+    pulse.snow.value = on ? 1 : 0;
+    return on;
+  });
   const [lens, setLens] = useState(!lite);
   const focus = useRef<DepthOfFieldEffect>(null);
 
@@ -361,8 +370,9 @@ export default function World({ lite, fonts, onReady }: { lite: boolean; fonts: 
         <Pulse />
         <Surroundings />
         <Panels fonts={fonts} scale={lite ? 0.75 : 1} />
-        <Street url={lite ? "/world/street-lite.glb" : "/world/street.glb"} shops={lite ? "/world/shops-lite.glb" : "/world/shops.glb"} reflection={lite ? 0.35 : 0.5} rain={world.reduced ? 0 : 1} />
-        <Life lite={lite} />
+        <Street url={lite ? "/world/street-lite.glb" : "/world/street.glb"} shops={lite ? "/world/shops-lite.glb" : "/world/shops.glb"} reflection={lite ? 0.35 : 0.5} rain={world.reduced || snow ? 0 : 1} />
+        <Life lite={lite} rain={!snow} />
+        {snow && <Christmas lite={lite} />}
         <Boards fonts={fonts} scale={lite ? 0.75 : 1} />
         <Ready onReady={onReady} />
         <PerformanceMonitor

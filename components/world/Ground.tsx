@@ -3,7 +3,7 @@ import { useFrame, useLoader, useThree } from "@react-three/fiber";
 import { useEffect, useMemo } from "react";
 import * as THREE from "three";
 import { BAKED_GAIN } from "./materials";
-import { PULSE_GLSL, pulse } from "./pulse";
+import { PULSE_GLSL, SNOW_GLSL, pulse } from "./pulse";
 
 const vert = /* glsl */ `
 #include <common>
@@ -31,6 +31,7 @@ varying vec4 vRefl;
 uniform sampler2D tDiffuse, tNormal, tArm, tMask, tLight, tRefl;
 uniform float uRain;
 ${PULSE_GLSL}
+${SNOW_GLSL}
 
 vec2 hash2( vec2 p ) { return fract( sin( vec2( dot( p, vec2( 127.1, 311.7 ) ), dot( p, vec2( 269.5, 183.3 ) ) ) ) * 43758.5453 ); }
 
@@ -97,6 +98,15 @@ void main() {
 
   // Asphalte mouillé : diffus assombri, sauf la peinture.
   vec3 col = albedo * light * mix( 1.0, 0.42, puddle ) * arm.r * ( 1.0 - F ) + r * F * 1.25;
+  if ( uSnow > 0.0 ) {
+    // Tassée contre les façades, réduite à des traces là où l'on marche ; les flaques restent.
+    float side = abs( vWorld.x - 5.0 * sin( -vWorld.z / 24.0 ) );
+    float n = snowNoise( vWorld.xz * 0.9 ) * 0.55 + snowNoise( vWorld.xz * 3.1 ) * 0.3 + snowNoise( vWorld.xz * 11.0 ) * 0.15;
+    float bank = smoothstep( 1.7, 3.3, side );
+    float cover = smoothstep( 0.44, 0.62, n * 0.75 + bank * 0.62 + 0.07 + 0.12 * ( arm.g - 0.5 ) ) * ( 1.0 - 0.85 * puddle * ( 1.0 - bank ) );
+    float grain = 0.86 + 0.14 * snowNoise( vWorld.xz * 60.0 ) + 0.12 * ( n - 0.5 );
+    col = mix( col, vec3( 0.66, 0.69, 0.78 ) * grain * light + r * 0.015, cover * mix( 0.8, 0.97, bank ) );
+  }
   if ( ! ( dot( col, vec3( 1.0 ) ) < 1.0e4 ) ) col = vec3( 0.0 );
   gl_FragColor = vec4( col, 1.0 );
   #include <tonemapping_fragment>
@@ -148,6 +158,7 @@ export default function Ground({ source, scale, rain }: { source: THREE.Mesh; sc
     });
     m.uniforms.uTime = pulse.time;
     m.uniforms.uWake = pulse.wake;
+    m.uniforms.uSnow = pulse.snow;
     m.uniforms.uRain = { value: rain };
     Object.assign(m.uniforms.tDiffuse, { value: diffuse });
     Object.assign(m.uniforms.tNormal, { value: normal });

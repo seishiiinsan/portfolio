@@ -1,4 +1,5 @@
 import { curveX, panes } from "./street";
+import { isChristmas } from "./season";
 import { world } from "./world";
 
 // L'ambiance sonore est entièrement synthétisée : rien à télécharger.
@@ -160,6 +161,26 @@ const TUNES = {
 };
 type Tune = keyof typeof TUNES;
 
+/** « Douce nuit » (Gruber, 1818, domaine public) à la boîte à musique, pour les fêtes. */
+function carol() {
+  const eighth = 0.5;
+  const notes: Note[] = [];
+  const phrase = [[67, 1.5], [69, 0.5], [67, 1], [64, 3]];
+  const rise = [[69, 2], [69, 1], [72, 1.5], [71, 0.5], [69, 1], ...phrase];
+  const melody = [...phrase, ...phrase, [74, 2], [74, 1], [71, 3], [72, 2], [72, 1], [67, 3], ...rise, ...rise,
+    [74, 2], [74, 1], [77, 1.5], [74, 0.5], [71, 1], [72, 3], [76, 3], [72, 1.5], [67, 0.5], [64, 1], [67, 1.5], [65, 0.5], [62, 1], [60, 6]];
+  let t = 0;
+  for (const [m, long] of melody) {
+    notes.push({ at: t * eighth, midi: m + 12, long: long * eighth + 0.8, gain: 0.34, voice: "keys" }, { at: t * eighth, midi: m + 24, long: 0.5, gain: 0.07, voice: "keys" });
+    t += long;
+  }
+  const C = [48, 55, 64], G = [43, 59, 62], F = [41, 57, 60];
+  [C, C, C, C, G, G, C, C, F, F, C, C, F, F, C, C, G, G, C, C, C, G, C, C].forEach((c, bar) => {
+    c.forEach((m, i) => notes.push({ at: (bar * 3 + i) * eighth, midi: m, long: 1.4, gain: i ? 0.13 : 0.28, voice: i ? "keys" : "bass" }));
+  });
+  return perform(notes, t * eighth);
+}
+
 /** Vitre → musique. Les numéros suivent lib/street.json. */
 const PLAYING: [number, Tune][] = [
   [0, "izakaya"], [4, "studio"], [5, "izakaya"], [7, "studio"], [9, "izakaya"], [12, "cafe"], [13, "cafe"], [14, "izakaya"],
@@ -181,7 +202,7 @@ export type Ambience = { stop: () => void };
 const breathe = () => new Promise((r) => setTimeout(r, 30));
 
 /** Monte toute l'ambiance dans un contexte, réel ou de rendu. */
-export async function compose(ctx: BaseAudioContext) {
+export async function compose(ctx: BaseAudioContext, snow = false) {
   const out = ctx.createGain();
   const limit = ctx.createDynamicsCompressor();
   limit.threshold.value = -12;
@@ -206,14 +227,16 @@ export async function compose(ctx: BaseAudioContext) {
     g.connect(outside);
     loop(b, g);
   };
-  bed(rain(ctx), 0.85);
+  // Sous la neige, la pluie se tait : il ne reste qu'un souffle.
+  bed(rain(ctx), snow ? 0.09 : 0.85);
   await breathe();
   bed(city(ctx), 0.09);
 
+  let noel: Float32Array | undefined;
   const made = {} as Record<Tune, AudioBuffer>;
   for (const tune of Object.keys(TUNES) as Tune[]) {
     await breathe();
-    made[tune] = buffer(ctx, [level(TUNES[tune](), 0.16)]);
+    made[tune] = buffer(ctx, [level(snow && tune !== "izakaya" ? (noel ??= carol()) : TUNES[tune](), 0.16)]);
   }
   const sources: Source[] = PLAYING.map(([i, tune], k) => {
     const p = panes[i];
@@ -247,7 +270,11 @@ export async function compose(ctx: BaseAudioContext) {
   };
   const step = (when: number, side: number, loud: number) => {
     // Un pas mouillé : le talon, sourd, puis la semelle dans l'eau.
-    for (const [delay, f, q, g0, long] of [[0, 170, 0.8, 0.5, 0.07], [0.035, 2300 + Math.random() * 700, 0.7, 0.16, 0.12]]) {
+    // Dans la neige, il crisse en deux temps.
+    const parts = snow
+      ? [[0, 850 + Math.random() * 200, 1.4, 0.42, 0.13], [0.09, 1500 + Math.random() * 400, 1.8, 0.34, 0.15]]
+      : [[0, 170, 0.8, 0.5, 0.07], [0.035, 2300 + Math.random() * 700, 0.7, 0.16, 0.12]];
+    for (const [delay, f, q, g0, long] of parts) {
       const s = ctx.createBufferSource();
       s.buffer = splash;
       const b = ctx.createBiquadFilter();
@@ -295,7 +322,7 @@ export async function compose(ctx: BaseAudioContext) {
       steps = n;
       if (world.pace > 0.12 && inside < 0.5) step(at + 0.01, n % 2 ? 1 : -1, 0.12 + 0.14 * world.pace);
     }
-    if (at > nextDrip) {
+    if (!snow && at > nextDrip) {
       nextDrip = at + 0.35 + Math.random() * 1.9;
       drip(at + 0.02, Math.random() * 1.6 - 0.8, 0.015 + 0.04 * Math.random());
     }
@@ -305,7 +332,7 @@ export async function compose(ctx: BaseAudioContext) {
 
 /** Démarre l'ambiance dans un contexte créé pendant le clic : les navigateurs l'exigent. */
 export async function startAmbience(ctx: AudioContext): Promise<Ambience> {
-  const { out, update } = await compose(ctx);
+  const { out, update } = await compose(ctx, isChristmas());
   out.gain.setValueAtTime(0, ctx.currentTime);
   out.gain.linearRampToValueAtTime(0.9, ctx.currentTime + 1.6);
   const timer = setInterval(() => ctx.state === "running" && update(), 60);

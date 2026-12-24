@@ -12,6 +12,8 @@ export const pulse = {
   wake: { value: AWAKE },
   /** 0 fige rideaux et lanternes. */
   sway: { value: 1 },
+  /** 1 quand la rue est enneigée. */
+  snow: { value: 0 },
 };
 
 /** Instant où l'allumage atteint l'abscisse z : la lumière part du visiteur et court vers le fond. */
@@ -49,6 +51,7 @@ export function feed(s: Pick<Shader, "uniforms">) {
   s.uniforms.uTime = pulse.time;
   s.uniforms.uWake = pulse.wake;
   s.uniforms.uSway = pulse.sway;
+  s.uniforms.uSnow = pulse.snow;
 }
 
 /**
@@ -60,6 +63,16 @@ vec4 street = modelMatrix * vec4( transformed, 1.0 );
 { ${move} }
 vec4 mvPosition = viewMatrix * street;
 gl_Position = projectionMatrix * mvPosition;`;
+
+/** Bruit doux, pour des bords de neige irréguliers. */
+export const SNOW_GLSL = /* glsl */ `
+uniform float uSnow;
+float snowHash( vec2 p ) { return fract( sin( dot( p, vec2( 41.3, 289.1 ) ) ) * 43758.5453 ); }
+float snowNoise( vec2 p ) {
+  vec2 i = floor( p ), f = fract( p );
+  f = f * f * ( 3.0 - 2.0 * f );
+  return mix( mix( snowHash( i ), snowHash( i + vec2( 1, 0 ) ), f.x ), mix( snowHash( i + vec2( 0, 1 ) ), snowHash( i + vec2( 1, 1 ) ), f.x ), f.y );
+}`;
 
 /** Petite brise irrégulière, déphasée d'un objet à l'autre. */
 export const BREEZE = /* glsl */ `
