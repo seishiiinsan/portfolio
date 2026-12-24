@@ -1,10 +1,10 @@
 "use client";
 import { useFrame } from "@react-three/fiber";
-import { useGLTF } from "@react-three/drei";
 import { useEffect, useMemo } from "react";
 import * as THREE from "three";
 import { curveSlope, curveX, panes } from "@/lib/street";
 import { world } from "@/lib/world";
+import { useGlb } from "./load";
 import { DETAIL_LAYER } from "./materials";
 import { PULSE_GLSL, pulse } from "./pulse";
 
@@ -408,7 +408,7 @@ function Cat({ source, hat }: { source: THREE.Mesh; hat: boolean }) {
 }
 
 export default function Life({ lite, rain }: { lite: boolean; rain: boolean }) {
-  const { nodes } = useGLTF("/world/life.glb", false, true) as unknown as { nodes: Record<string, THREE.Mesh> };
+  const { nodes } = useGlb("/world/life.glb") as unknown as { nodes: Record<string, THREE.Mesh> };
   return (
     <>
       <Cat source={nodes.cat} hat={!rain} />

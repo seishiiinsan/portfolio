@@ -30,14 +30,47 @@ h1, h2 { font-family: var(--display), system-ui, sans-serif; font-weight: 400; l
 /* Rue */
 .world { position: fixed; inset: 0; background: var(--night) url(/world/poster.webp) center / cover; }
 @media (orientation: portrait) { .world { background-image: url(/world/poster-portrait.webp); } }
-/* La 3D arrive rue éteinte, puis les lampes s'allument : l'image d'attente est donc la même rue, éteinte. */
-[data-mode="3d"] .world { background-image: url(/world/poster-off.webp); }
-@media (orientation: portrait) { [data-mode="3d"] .world { background-image: url(/world/poster-portrait-off.webp); } }
-[data-mode="3d"][data-noel] .world { background-image: url(/world/poster-noel.webp); }
-@media (orientation: portrait) { [data-mode="3d"][data-noel] .world { background-image: url(/world/poster-portrait-noel.webp); } }
+[data-mode="3d"] .world { background-image: none; }
 .world > div { opacity: 0; transition: opacity 1.1s ease; }
 .world[data-ready] > div { opacity: 1; }
-.loading { position: fixed; right: 28px; bottom: 26px; z-index: 5; font-size: 15px; font-weight: 700; text-shadow: 0 1px 8px #000; }
+
+/* Chargement : l'enseigne s'allume lettre à lettre, puis laisse place à la rue. */
+.loader { display: none; position: fixed; inset: 0; z-index: 9; place-content: center; gap: clamp(20px, 3vw, 36px); padding: 0 24px; overflow: hidden; background: var(--back); transition: opacity .7s ease, visibility 0s .7s; }
+.loader {
+  --back: #0e0c16;
+  --off: #262235;
+  --lit: var(--paper);
+  --halo: rgba(255, 178, 92, .45);
+  --phrase: "La rue s’allume";
+}
+[data-mode="3d"] .loader { display: grid; }
+.loader[data-done] { opacity: 0; visibility: hidden; }
+.loader-sign { display: grid; font: 400 clamp(44px, 10.5vw, 148px)/1.08 var(--display), system-ui, sans-serif; }
+.loader-sign i { font-style: normal; color: var(--off); }
+.loader-sign i[data-on] { color: var(--lit); text-shadow: 0 0 .5em var(--halo); animation: tube .32s linear; }
+.loader-count { display: flex; justify-content: space-between; font-weight: 700; color: var(--dim); }
+.loader-count::before { content: var(--phrase); }
+.loader-count b { color: var(--paper); font-variant-numeric: tabular-nums; }
+@keyframes tube { 0%, 35% { opacity: .6; } 36%, 60% { color: var(--off); text-shadow: none; } }
+/* Ce qui tombe du ciel : deux motifs répétés, déplacés d'exactement une période. */
+.loader::before, .loader::after { content: none; position: absolute; inset: -480px 0 0; pointer-events: none; }
+.loader::before { background: var(--fall-near); animation: fall 9s linear infinite; }
+.loader::after { background: var(--fall-far); animation: fall 17s linear infinite; }
+@keyframes fall { to { transform: translateY(480px); } }
+
+[data-season="noel"] .loader {
+  --back: #0c1220;
+  --off: #222c42;
+  --phrase: "Les guirlandes s’allument";
+  --fall-near: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='730' height='480' fill='white'><circle cx='238' cy='76' r='3.2' opacity='0.8'/><circle cx='391' cy='177' r='1.9' opacity='0.9'/><circle cx='32' cy='209' r='2.0' opacity='0.8'/><circle cx='311' cy='394' r='2.1' opacity='0.8'/><circle cx='457' cy='450' r='3.1' opacity='0.8'/><circle cx='708' cy='27' r='3.7' opacity='0.8'/><circle cx='109' cy='60' r='2.5' opacity='1.0'/><circle cx='135' cy='278' r='3.2' opacity='0.8'/><circle cx='399' cy='35' r='1.9' opacity='0.8'/><circle cx='495' cy='206' r='2.5' opacity='0.9'/><circle cx='331' cy='146' r='3.5' opacity='0.9'/><circle cx='181' cy='275' r='3.0' opacity='1.0'/><circle cx='530' cy='140' r='4.0' opacity='0.8'/><circle cx='114' cy='235' r='1.9' opacity='0.9'/><circle cx='555' cy='274' r='3.7' opacity='0.8'/></svg>");
+  --fall-far: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='410' height='480' fill='white'><circle cx='283' cy='284' r='1.4' opacity='0.5'/><circle cx='341' cy='449' r='1.3' opacity='0.6'/><circle cx='29' cy='335' r='1.5' opacity='0.7'/><circle cx='334' cy='139' r='1.2' opacity='0.6'/><circle cx='14' cy='222' r='1.0' opacity='0.3'/><circle cx='57' cy='121' r='1.2' opacity='0.6'/><circle cx='225' cy='420' r='1.7' opacity='0.6'/><circle cx='116' cy='200' r='1.2' opacity='0.7'/><circle cx='388' cy='76' r='1.0' opacity='0.4'/><circle cx='241' cy='128' r='0.8' opacity='0.5'/><circle cx='153' cy='271' r='1.8' opacity='0.6'/><circle cx='211' cy='295' r='1.5' opacity='0.3'/><circle cx='365' cy='372' r='1.8' opacity='0.6'/><circle cx='162' cy='193' r='0.9' opacity='0.6'/><circle cx='30' cy='37' r='1.0' opacity='0.4'/><circle cx='141' cy='30' r='0.8' opacity='0.4'/><circle cx='46' cy='176' r='0.8' opacity='0.6'/></svg>");
+}
+[data-season="noel"] .loader::before, [data-season="noel"] .loader::after { content: ""; }
+[data-season="noel"] .loader-sign i:nth-child(4n + 1) { --lit: #ff5a45; --halo: rgba(255, 74, 50, .55); }
+[data-season="noel"] .loader-sign i:nth-child(4n + 2) { --lit: #ffc961; --halo: rgba(255, 180, 60, .5); }
+[data-season="noel"] .loader-sign i:nth-child(4n + 3) { --lit: #57c98a; --halo: rgba(60, 200, 120, .5); }
+[data-mode="3d"] .loader:not([data-done]) ~ .nav::before { opacity: 0; }
+[data-mode="3d"] .loader:not([data-done]) ~ .nav :is(a, .sound-toggle) { visibility: hidden; }
 main { position: relative; }
 
 /* Accueil, commun aux deux versions */
@@ -110,6 +143,7 @@ main { position: relative; }
 }
 @media (prefers-reduced-motion: reduce) {
   [data-mode="text"] { scroll-behavior: auto; }
-  .world > div { transition: none; }
+  .world > div, .loader { transition: none; }
+  .loader-sign i[data-on], .loader::before, .loader::after { animation: none; }
   .visit { animation: none; }
 }

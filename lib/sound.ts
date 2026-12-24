@@ -1,5 +1,5 @@
 import { curveX, panes } from "./street";
-import { isChristmas } from "./season";
+import { getSeason } from "./season";
 import { world } from "./world";
 
 // L'ambiance sonore est entièrement synthétisée : rien à télécharger.
@@ -332,7 +332,7 @@ export async function compose(ctx: BaseAudioContext, snow = false) {
 
 /** Démarre l'ambiance dans un contexte créé pendant le clic : les navigateurs l'exigent. */
 export async function startAmbience(ctx: AudioContext): Promise<Ambience> {
-  const { out, update } = await compose(ctx, isChristmas());
+  const { out, update } = await compose(ctx, getSeason() === "noel");
   out.gain.setValueAtTime(0, ctx.currentTime);
   out.gain.linearRampToValueAtTime(0.9, ctx.currentTime + 1.6);
   const timer = setInterval(() => ctx.state === "running" && update(), 60);
