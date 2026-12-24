@@ -294,9 +294,44 @@ function Walkers({ count, source }: { count: number; source: THREE.Mesh }) {
 }
 
 /** Le chat du quartier : assis sur l'armoire électrique, à hauteur des lanternes, il respire et suit le visiteur du regard. */
+const CAT_SCALE = 1.25;
 const CAT = { s: 10.15, u: 3.55, y: 1.115 };
 
-function Cat({ source }: { source: THREE.Mesh }) {
+/** Bonnet de Noël, posé entre les oreilles ; il tourne avec la tête. */
+function santaHat() {
+  const head = new THREE.Group();
+  head.position.z = 0.03 * CAT_SCALE;
+  const at = new THREE.Group();
+  at.position.set(0.004, 0.258, 0.022).multiplyScalar(CAT_SCALE);
+  at.rotation.set(-0.12, -0.45, 0.16);
+  at.scale.setScalar(CAT_SCALE);
+  const cloth = (r: number, g: number, b: number) =>
+    new THREE.ShaderMaterial({
+      uniforms: { ...uniforms(), uColor: { value: new THREE.Color(r, g, b) } },
+      vertexShader: "varying vec3 vN, vP; void main() { vec4 w = modelMatrix * vec4( position, 1.0 ); vP = w.xyz; vN = normalize( mat3( modelMatrix ) * normal ); gl_Position = projectionMatrix * viewMatrix * w; }",
+      fragmentShader: `varying vec3 vN, vP; uniform vec3 uColor; ${PULSE_GLSL} ${FIGURE_LIGHT}
+        void main() { gl_FragColor = vec4( uColor * street( normalize( vN ), vec3( 0.0 ), 1.0 ) * dawn( vP.z ), 1.0 ); ${OUT}`,
+    });
+  const red = cloth(0.75, 0.03, 0.025);
+  const white = cloth(0.95, 0.92, 0.88);
+  // Cône mou, dont la pointe retombe sur le côté.
+  const cone = new THREE.CylinderGeometry(0.004, 0.034, 0.085, 18, 8, true);
+  const p = cone.getAttribute("position");
+  for (let i = 0; i < p.count; i++) {
+    const k = p.getY(i) / 0.085 + 0.5;
+    p.setXYZ(i, p.getX(i) - 0.05 * k * k, p.getY(i) + 0.0425 - 0.035 * k * k * k, p.getZ(i));
+  }
+  cone.computeVertexNormals();
+  const tip = new THREE.Mesh(new THREE.SphereGeometry(0.012, 12, 10), white);
+  tip.position.set(-0.052, 0.05, 0);
+  const brim = new THREE.Mesh(new THREE.TorusGeometry(0.034, 0.0085, 10, 24).rotateX(Math.PI / 2), white);
+  at.add(new THREE.Mesh(cone, red), tip, brim);
+  head.add(at);
+  head.traverse((o) => o.layers.enable(DETAIL_LAYER));
+  return head;
+}
+
+function Cat({ source, hat }: { source: THREE.Mesh; hat: boolean }) {
   const mesh = useMemo(() => {
     const g = unpack(source);
     const m = new THREE.ShaderMaterial({
@@ -313,7 +348,7 @@ function Cat({ source }: { source: THREE.Mesh }) {
           turn( q, uTurn * head ); turn( n, uTurn * head );
           p = q + vec3( 0.0, 0.0, 0.03 );
           p += n * 0.0022 * sin( uTime * 1.9 ) * ( 1.0 - head ) * smoothstep( 0.02, 0.1, p.y );
-          vec4 w = modelMatrix * vec4( p * 1.25, 1.0 );
+          vec4 w = modelMatrix * vec4( p * ${CAT_SCALE}, 1.0 );
           vP = w.xyz; vN = mat3( modelMatrix ) * n;
           gl_Position = projectionMatrix * viewMatrix * w;
         }`,
@@ -358,26 +393,28 @@ function Cat({ source }: { source: THREE.Mesh }) {
     o.position.set(curveX(CAT.s) + CAT.u, CAT.y, -CAT.s);
     o.rotation.y = -0.85;
     o.layers.enable(DETAIL_LAYER);
+    if (hat) o.add(santaHat());
     return o;
-  }, [source]);
+  }, [source, hat]);
   useDispose(mesh);
   useFrame((_, dt) => {
     const a = Math.atan2(world.x - mesh.position.x, world.z - mesh.position.z) - mesh.rotation.y;
     const turn = THREE.MathUtils.clamp(Math.atan2(Math.sin(a), Math.cos(a)) + 0.45, -0.7, 1.3); // la tête du scan est déjà un peu tournée
     const u = mesh.material.uniforms.uTurn;
+    if (mesh.children[0]) mesh.children[0].rotation.y = u.value;
     u.value += (turn - u.value) * (world.reduced ? 1 : 1 - Math.exp(-Math.min(dt, 0.1) * 2.2));
   });
   return <primitive object={mesh} />;
 }
 
-export default function Life({ lite }: { lite: boolean }) {
+export default function Life({ lite, rain }: { lite: boolean; rain: boolean }) {
   const { nodes } = useGLTF("/world/life.glb", false, true) as unknown as { nodes: Record<string, THREE.Mesh> };
   return (
     <>
-      <Cat source={nodes.cat} />
+      <Cat source={nodes.cat} hat={!rain} />
       <Walkers source={nodes.walker} count={lite ? 4 : 7} />
       {!world.reduced && <Steam />}
-      {!world.reduced && <Rain count={lite ? 500 : 1700} />}
+      {rain && !world.reduced && <Rain count={lite ? 500 : 1700} />}
     </>
   );
 }

@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import { BAKED_RANGE } from "@/lib/street";
-import { BREEZE, PULSE_GLSL, feed, seatLamps, swayProject } from "./pulse";
+import { BREEZE, PULSE_GLSL, SNOW_GLSL, feed, seatLamps, swayProject } from "./pulse";
 
 /** Relève l'éclairage cuit à l'exposition choisie pour l'image. */
 export const BAKED_GAIN = 1.9;
@@ -18,6 +18,21 @@ const GLOW_COLOR: Record<string, [number, number, number]> = {
   bulb: [1, 0.74, 0.46], spot: [1, 0.86, 0.68],
 };
 
+/** Neige posée sur tout ce qui regarde le ciel, dehors et hors des auvents. */
+const SNOWFALL = /* glsl */ `
+if ( uSnow > 0.0 ) {
+  float side = abs( vStreet.x - 5.0 * sin( -vStreet.z / 24.0 ) );
+  float out_ = 1.0 - step( 4.05, side ) * step( vStreet.y, 2.74 );
+  out_ *= 1.0 - step( 110.0, -vStreet.z ) * step( vStreet.y, 3.0 ); // le bar qui ferme la rue
+  float open_ = 1.0 - 0.8 * step( 3.1, side ) * step( vStreet.y, 2.25 );
+  float up = inverseTransformDirection( normal, viewMatrix ).y;
+  float edge = 0.18 * ( snowNoise( vStreet.xz * 9.0 ) - 0.5 );
+  float snow = uSnow * out_ * open_ * smoothstep( 0.5, 0.78, up + edge );
+  diffuseColor.rgb = mix( diffuseColor.rgb, vec3( 0.8, 0.84, 0.93 ), snow );
+  roughnessFactor = mix( roughnessFactor, 0.9, snow );
+  metalnessFactor *= 1.0 - snow;
+}`;
+
 /**
  * L'éclairage de la rue est précalculé (Cycles) et stocké par sommet dans COLOR_0,
  * encodé en racine carrée. On l'injecte comme irradiance ; l'environnement ne sert
@@ -30,7 +45,8 @@ function bakedLighting(m: THREE.MeshStandardMaterial, move = "") {
       .replace("#include <common>", `#include <common>\nvarying vec3 vStreet;\n${move && `uniform float uTime;\n${BREEZE}`}`)
       .replace("#include <project_vertex>", `${swayProject(move)}\nvStreet = street.xyz;`);
     s.fragmentShader = s.fragmentShader
-      .replace("#include <common>", `#include <common>\nvarying vec3 vStreet;\n${PULSE_GLSL}`)
+      .replace("#include <common>", `#include <common>\nvarying vec3 vStreet;\n${PULSE_GLSL}\n${SNOW_GLSL}`)
+      .replace("#include <normal_fragment_maps>", `#include <normal_fragment_maps>\n${SNOWFALL}`)
       .replace("#include <color_fragment>", "")
       .replace("#include <opaque_fragment>", `${SANITIZE}#include <opaque_fragment>`)
       .replace(

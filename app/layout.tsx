@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import { Dela_Gothic_One, Zen_Kaku_Gothic_New } from "next/font/google";
 import { modeScript } from "@/lib/mode";
+import { seasonScript } from "@/lib/season";
 import "./globals.css";
 
 const display = Dela_Gothic_One({ weight: "400", subsets: ["latin", "latin-ext"], variable: "--display", display: "swap" });
@@ -20,7 +21,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
   return (
     <html lang="fr" className={`${display.variable} ${text.variable}`} suppressHydrationWarning>
       <head>
-        <script dangerouslySetInnerHTML={{ __html: modeScript }} />
+        <script dangerouslySetInnerHTML={{ __html: modeScript + ";" + seasonScript }} />
       </head>
       <body>{children}</body>
     </html>

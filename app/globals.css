@@ -33,6 +33,8 @@ h1, h2 { font-family: var(--display), system-ui, sans-serif; font-weight: 400; l
 /* La 3D arrive rue éteinte, puis les lampes s'allument : l'image d'attente est donc la même rue, éteinte. */
 [data-mode="3d"] .world { background-image: url(/world/poster-off.webp); }
 @media (orientation: portrait) { [data-mode="3d"] .world { background-image: url(/world/poster-portrait-off.webp); } }
+[data-mode="3d"][data-noel] .world { background-image: url(/world/poster-noel.webp); }
+@media (orientation: portrait) { [data-mode="3d"][data-noel] .world { background-image: url(/world/poster-portrait-noel.webp); } }
 .world > div { opacity: 0; transition: opacity 1.1s ease; }
 .world[data-ready] > div { opacity: 1; }
 .loading { position: fixed; right: 28px; bottom: 26px; z-index: 5; font-size: 15px; font-weight: 700; text-shadow: 0 1px 8px #000; }
