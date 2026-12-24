@@ -1,5 +1,5 @@
 "use client";
-import { Canvas, useFrame, useLoader, useThree, type ThreeEvent } from "@react-three/fiber";
+import { Canvas, useFrame, useLoader, useThree } from "@react-three/fiber";
 import { PerformanceMonitor } from "@react-three/drei";
 import { Bloom, DepthOfField, EffectComposer, Noise, SMAA, ToneMapping, Vignette } from "@react-three/postprocessing";
 import { BlendFunction, ToneMappingMode, type DepthOfFieldEffect } from "postprocessing";
@@ -8,16 +8,19 @@ import * as THREE from "three";
 import { report } from "@/lib/progress";
 import { computeStops, curveSlope, curveX, panels, smooth } from "@/lib/street";
 import { getSeason, type SeasonId } from "@/lib/season";
-import { enter, getVisit, inShop, isShop, type ShopId } from "@/lib/visit";
+import { enter, getVisit, inShop, isShop, type PlaceId } from "@/lib/visit";
 import { CHAPTERS, world } from "@/lib/world";
+import Arcade, { arcadePose } from "./Arcade";
 import Glass from "./Glass";
 import Ground from "./Ground";
-import Life from "./Life";
+import Life, { catPose } from "./Life";
 import Boards, { boardPose } from "./Boards";
 import { useGlb, warm } from "./load";
 import { DETAIL_LAYER, prepareStreet } from "./materials";
 import { linkFor, panelTexture, type Fonts } from "./panels";
 import { AWAKE, powerAt, pulse } from "./pulse";
+import { touchable } from "./touch";
+import Vending from "./Vending";
 
 /** Décor de chaque fête, chargé seulement pendant celle-ci (dates dans lib/season.ts). */
 const DECOR: Record<SeasonId, { Decor: ComponentType<{ lite: boolean }>; weather: "neige" | "sec" | "pluie" }> = {
@@ -106,9 +109,6 @@ function opener(key: string) {
   return href ? () => void (location.href = href) : undefined;
 }
 
-/** La page entière sert de source d'événements : un clic sur un bouton du site n'est pas un clic dans la rue. */
-const inStreet = (e: ThreeEvent<MouseEvent>) => !getVisit() && !(e.nativeEvent.target as Element | null)?.closest?.("a, button");
-
 function Panels({ fonts, scale }: { fonts: Fonts; scale: number }) {
   const items = useMemo(
     () =>
@@ -133,9 +133,7 @@ function Panels({ fonts, scale }: { fonts: Fonts; scale: number }) {
       matrix={m}
       matrixAutoUpdate={false}
       material={material}
-      onClick={open && ((e) => inStreet(e) && open())}
-      onPointerOver={open && (() => !getVisit() && (document.body.style.cursor = "pointer"))}
-      onPointerOut={open && (() => (document.body.style.cursor = ""))}
+      {...(open && touchable(open))}
     >
       <planeGeometry args={[p.w, p.h]} />
     </mesh>
@@ -188,10 +186,9 @@ function CameraRig({ focus }: { focus: RefObject<DepthOfFieldEffect | null> }) {
     cam.near = 0.08;
     cam.far = 260;
     cam.updateProjectionMatrix();
-    world.inside = getVisit() ? 1 : 0;
     return computeStops(cam.fov, aspect);
   }, [camera, size]);
-  const tmp = useMemo(() => ({ look: new THREE.Vector3(), dir: new THREE.Vector3(), p: new THREE.Vector2(), s: NaN, t: 0, blur: 0, shop: null as ShopId | null, eye: new THREE.Vector3(), at: new THREE.Vector3(), way: [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()], from: new THREE.Quaternion() }), []);
+  const tmp = useMemo(() => ({ look: new THREE.Vector3(), dir: new THREE.Vector3(), p: new THREE.Vector2(), s: NaN, t: 0, blur: 0, shop: null as PlaceId | null, go: getVisit() ? 1 : 0, eye: new THREE.Vector3(), at: new THREE.Vector3(), way: [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()], from: new THREE.Quaternion() }), []);
   // Au doigt, le « pointeur » saute d'un toucher à l'autre : le regard ne le suit pas.
   const mouse = useMemo(() => matchMedia("(hover: hover) and (pointer: fine)").matches, []);
 
@@ -264,23 +261,32 @@ function CameraRig({ focus }: { focus: RefObject<DepthOfFieldEffect | null> }) {
     // Visite : la caméra longe l'enseigne, passe par la première travée et se tourne vers le caisson.
     const visit = getVisit();
     if (visit) tmp.shop = visit;
-    const go = world.reduced ? (visit ? 1 : 0) : Math.min(1, Math.max(0, world.inside + (Math.min(dt, 0.1) / 2.7) * (visit ? 1 : -1)));
-    world.inside = go;
+    const go = world.reduced ? (visit ? 1 : 0) : Math.min(1, Math.max(0, tmp.go + (Math.min(dt, 0.1) / 2.7) * (visit ? 1 : -1)));
+    tmp.go = go;
+    // Devant une surprise, on reste dans la rue : le son et les passants ne changent pas.
+    world.inside = tmp.shop && isShop(tmp.shop) ? go : 0;
     if (tmp.shop && go > 0) {
       const [outside, pane, stand] = tmp.way;
-      outside.set(...inShop(tmp.shop, 2.35, EYE, -1.25));
-      pane.set(...inShop(tmp.shop, 2.1, 1.56, 0));
-      const pose = boardPose(tmp.shop, cam.aspect);
-      stand.set(...pose.eye);
       const e = go * go * go * (go * (go * 6 - 15) + 10);
-      along([cam.position, outside, pane, stand], e, tmp.eye);
+      if (!isShop(tmp.shop)) {
+        const pose = tmp.shop === "arcade" ? arcadePose(cam.aspect) : catPose();
+        tmp.at.copy(pose.center);
+        along([cam.position, pose.before, pose.eye], e, tmp.eye);
+      } else {
+        outside.set(...inShop(tmp.shop, 2.35, EYE, -1.25));
+        pane.set(...inShop(tmp.shop, 2.1, 1.56, 0));
+        const pose = boardPose(tmp.shop, cam.aspect);
+        stand.set(...pose.eye);
+        along([cam.position, outside, pane, stand], e, tmp.eye);
+        tmp.at.set(...pose.center);
+        tmp.at.y -= 0.1; // laisse la place des boutons sous le caisson
+      }
       tmp.from.copy(cam.quaternion);
       cam.position.copy(tmp.eye);
-      tmp.at.set(...pose.center);
-      tmp.at.y -= 0.1; // laisse la place des boutons sous le caisson
       cam.lookAt(tmp.at);
-      cam.rotateY(-tmp.p.x * 0.1);
-      cam.rotateX(tmp.p.y * 0.05);
+      const loose = isShop(tmp.shop) ? 1 : 0.25;
+      cam.rotateY(-tmp.p.x * 0.1 * loose);
+      cam.rotateX(tmp.p.y * 0.05 * loose);
       // Le regard se tourne vers la boutique avant que le corps n'y entre.
       const turn = smooth(0.08, 0.8, e);
       cam.quaternion.slerpQuaternions(tmp.from, cam.quaternion.clone(), turn);
@@ -417,6 +423,8 @@ export default function World({ lite, fonts, onReady }: { lite: boolean; fonts: 
         <Panels fonts={fonts} scale={lite ? 0.75 : 1} />
         <Street url={lite ? "/world/street-lite.glb" : "/world/street.glb"} shops={lite ? "/world/shops-lite.glb" : "/world/shops.glb"} reflection={lite ? 0.35 : 0.5} rain={world.reduced || !rain ? 0 : 1} />
         <Life lite={lite} rain={rain} dry={weather === "sec"} />
+        <Vending />
+        <Arcade fonts={fonts} />
         {Decor && <Decor lite={lite} />}
         <Boards fonts={fonts} scale={lite ? 0.75 : 1} />
         <Warmup onDone={start} />

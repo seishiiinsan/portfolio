@@ -1,3 +1,4 @@
+import { onCue, type Noise } from "./surprise";
 import { curveX, panes } from "./street";
 import { onBurst } from "./newYear";
 import { getSeason, type SeasonId } from "./season";
@@ -329,6 +330,71 @@ export async function compose(ctx: BaseAudioContext, season?: SeasonId) {
     for (let i = 0; i < 22; i++) puff(when + 0.9 + Math.random() * 1.3, 5200, 0.03 + 0.05 * Math.random(), 0.035);
   };
 
+  /** Bruits des surprises : ronron, canette qui dégringole, notes de la borne. */
+  const chirp = (kind: Noise, when: number, side: number, loud: number) => {
+    const p = ctx.createStereoPanner();
+    p.pan.value = side;
+    p.connect(outside);
+    const note = (type: OscillatorType, at: number, f0: number, f1: number, long: number, gain: number) => {
+      const o = ctx.createOscillator();
+      const g = ctx.createGain();
+      o.type = type;
+      o.frequency.setValueAtTime(f0, at);
+      o.frequency.exponentialRampToValueAtTime(f1, at + long);
+      g.gain.setValueAtTime(0.0001, at);
+      g.gain.exponentialRampToValueAtTime(gain * loud, at + 0.006);
+      g.gain.exponentialRampToValueAtTime(0.0001, at + long);
+      o.connect(g).connect(p);
+      o.start(at);
+      o.stop(at + long + 0.02);
+    };
+    if (kind === "saut") note("square", when, 300, 720, 0.13, 0.07);
+    else if (kind === "poisson") {
+      note("square", when, 988, 988, 0.07, 0.06);
+      note("square", when + 0.07, 1319, 1319, 0.2, 0.06);
+    } else if (kind === "perdu") {
+      note("square", when, 420, 90, 0.42, 0.08);
+      drip(when + 0.1, side, 0.12 * loud);
+      drip(when + 0.2, side, 0.09 * loud);
+    } else if (kind === "distributeur") {
+      note("sine", when, 1760, 1760, 0.12, 0.1);
+      // Trois chocs de tôle, puis la canette qui roule.
+      [0.4, 0.5, 0.56].forEach((d, i) => {
+        note("triangle", when + d, 210 - i * 30, 90, 0.16, 0.5 - i * 0.12);
+        note("sine", when + d, 1240 + i * 330, 1180 + i * 330, 0.2, 0.09);
+      });
+      for (let i = 0; i < 9; i++) note("sine", when + 0.78 + 0.08 * i + 0.008 * i * i, 2100 + 160 * (i % 3), 1900, 0.05, 0.05 * (1 - i / 10));
+    } else {
+      // Un souffle grave, battu vingt-cinq fois par seconde, qui va et vient avec la respiration.
+      const s = ctx.createBufferSource();
+      s.buffer = splash;
+      s.loop = true;
+      const b = ctx.createBiquadFilter();
+      b.type = "lowpass";
+      b.frequency.value = 340;
+      const beat = ctx.createGain();
+      beat.gain.value = 0.5;
+      const lfo = ctx.createOscillator();
+      const depth = ctx.createGain();
+      lfo.type = "sawtooth";
+      lfo.frequency.value = 25;
+      depth.gain.value = 0.5;
+      lfo.connect(depth).connect(beat.gain);
+      const breath = ctx.createGain();
+      breath.gain.setValueAtTime(0, when);
+      for (let i = 0; i < 4; i++) {
+        breath.gain.linearRampToValueAtTime((i % 2 ? 1.1 : 0.8) * loud, when + i * 1.15 + 0.35);
+        breath.gain.linearRampToValueAtTime(0.04 * loud, when + i * 1.15 + 1.15);
+      }
+      breath.gain.linearRampToValueAtTime(0, when + 4.8);
+      s.connect(b).connect(beat).connect(breath).connect(p);
+      s.start(when);
+      lfo.start(when);
+      s.stop(when + 4.9);
+      lfo.stop(when + 4.9);
+    }
+  };
+
   let steps = Math.floor(world.steps);
   let nextDrip = 0.4;
   /** Place les sources autour du visiteur ; en boutique, la rue s'assourdit et la musique s'éclaircit. */
@@ -364,15 +430,22 @@ export async function compose(ctx: BaseAudioContext, season?: SeasonId) {
       drip(at + 0.02, Math.random() * 1.6 - 0.8, 0.015 + 0.04 * Math.random());
     }
   };
-  return { out, update, boom };
+  return { out, update, boom, chirp };
 }
 
 /** Démarre l'ambiance dans un contexte créé pendant le clic : les navigateurs l'exigent. */
 export async function startAmbience(ctx: AudioContext): Promise<Ambience> {
-  const { out, update, boom } = await compose(ctx, getSeason());
+  const { out, update, boom, chirp } = await compose(ctx, getSeason());
+  const sideOf = (x: number, z: number, distance: number) => ((x - world.x) * Math.cos(world.yaw) - (z - world.z) * Math.sin(world.yaw)) / Math.max(distance, 0.5);
+  const offCue = onCue(({ noise, at }) => {
+    if (ctx.state !== "running") return;
+    if (!at) return chirp(noise, ctx.currentTime + 0.01, 0, 1);
+    const d = Math.hypot(at.x - world.x, at.z - world.z);
+    chirp(noise, ctx.currentTime + 0.01, Math.max(-0.7, Math.min(0.7, sideOf(at.x, at.z, d))), 1 / (1 + (d / 7) ** 2));
+  });
   const offBurst = onBurst(({ x, z, distance, power }) => {
     if (ctx.state !== "running") return;
-    const side = ((x - world.x) * Math.cos(world.yaw) - (z - world.z) * Math.sin(world.yaw)) / distance;
+    const side = sideOf(x, z, distance);
     boom(ctx.currentTime + distance / 340, Math.max(-0.7, Math.min(0.7, side * 1.6)), 0.55 * power);
   });
   out.gain.setValueAtTime(0, ctx.currentTime);
@@ -384,6 +457,7 @@ export async function startAmbience(ctx: AudioContext): Promise<Ambience> {
     stop() {
       clearInterval(timer);
       offBurst();
+      offCue();
       document.removeEventListener("visibilitychange", onHide);
       out.gain.cancelScheduledValues(ctx.currentTime);
       out.gain.setTargetAtTime(0, ctx.currentTime, 0.15);

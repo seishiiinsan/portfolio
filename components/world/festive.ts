@@ -3,8 +3,8 @@ import { curveX } from "@/lib/street";
 import { DETAIL_LAYER } from "./materials";
 import { PULSE_GLSL, pulse } from "./pulse";
 
-// Ce que partagent les décors de fête, construits dans le navigateur : rien à télécharger,
-// et rien n'est chargé hors saison (voir lib/season.ts).
+// Ce que partagent les objets construits dans le navigateur, sans rien à télécharger :
+// décors de fête (voir lib/season.ts), distributeurs et borne d'arcade.
 
 export const draw = (i: number, k = 0) => {
   const h = Math.sin(i * 91.3 + k * 217.9) * 43758.5453;
@@ -89,11 +89,11 @@ export function wires(points: number[]) {
 }
 
 /** Objets simples éclairés comme le reste de la rue : chaud côté vitrines, bleu côté ciel. */
-export function painted(color: THREE.ColorRepresentation, gloss = 0) {
+export function painted(color: THREE.ColorRepresentation, gloss = 0, map?: THREE.Texture) {
   return new THREE.ShaderMaterial({
-    uniforms: { ...uniforms(), uColor: { value: new THREE.Color(color) } },
+    uniforms: { ...uniforms(), uColor: { value: new THREE.Color(color) }, tMap: { value: map ?? null } },
     vertexShader: /* glsl */ `
-      varying vec3 vN, vP;
+      varying vec3 vN, vP; varying vec2 vUv;
       void main() {
         #ifdef USE_INSTANCING
           vec4 w = modelMatrix * instanceMatrix * vec4( position, 1.0 );
@@ -101,17 +101,18 @@ export function painted(color: THREE.ColorRepresentation, gloss = 0) {
           vec4 w = modelMatrix * vec4( position, 1.0 );
         #endif
         vP = w.xyz; vN = normalize( mat3( modelMatrix ) * normal );
+        vUv = uv;
         gl_Position = projectionMatrix * viewMatrix * w;
       }`,
     fragmentShader: /* glsl */ `
-      varying vec3 vN, vP; uniform vec3 uColor;
+      varying vec3 vN, vP; varying vec2 vUv; uniform vec3 uColor; uniform sampler2D tMap;
       ${PULSE_GLSL}
       ${VEIL}
       void main() {
         vec3 v = cameraPosition - vP; float d = length( v ); v /= d;
         vec3 n = normalize( vN );
         vec3 l = vec3( 0.42, 0.4, 0.62 ) * ( 0.6 + 0.4 * n.y ) + vec3( 1.1, 0.72, 0.46 ) * pow( 0.5 - 0.5 * n.x, 2.0 );
-        vec3 c = uColor * l;
+        vec3 c = uColor * l${map ? " * texture2D( tMap, vUv ).rgb" : ""};
         float f = 0.04 + 0.96 * pow( 1.0 - max( dot( n, v ), 0.0 ), 5.0 );
         vec3 r = reflect( -v, n );
         c += ${gloss.toFixed(2)} * ( f * l + pow( max( dot( r, normalize( vec3( -0.5, 0.7, 0.5 ) ) ), 0.0 ), 60.0 ) * vec3( 1.6, 1.3, 1.0 ) );

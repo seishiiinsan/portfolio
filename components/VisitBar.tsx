@@ -1,9 +1,17 @@
 "use client";
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import { projects } from "@/lib/content";
+import { machine, press, release } from "@/lib/arcade";
+import { caress, cue } from "@/lib/surprise";
 import { getServerVisit, getVisit, setVisit, subscribeVisit } from "@/lib/visit";
 
-/** Commandes affichées pendant la visite d'une boutique. */
+const jump = () => {
+  const noise = press(machine.game);
+  if (noise) cue(noise);
+};
+const land = () => release(machine.game);
+
+/** Commandes affichées pendant une visite : boutique, borne d'arcade ou chat. */
 export default function VisitBar() {
   const id = useSyncExternalStore(subscribeVisit, getVisit, getServerVisit);
   const exit = useRef<HTMLButtonElement>(null);
@@ -21,6 +29,56 @@ export default function VisitBar() {
   }, [id]);
   useEffect(() => () => setVisit(null), []);
 
+  // À la borne, tout l'écran sert de bouton ; au clavier, espace ou flèche du haut.
+  useEffect(() => {
+    if (id !== "arcade") return;
+    const quits = (e: Event) => (e.target as Element | null)?.closest?.(".visit-quit, a, .nav button");
+    const down = (e: PointerEvent) => e.button === 0 && !quits(e) && jump();
+    const key = (e: KeyboardEvent) => {
+      if (!["Space", "ArrowUp", "Enter"].includes(e.code) || quits(e)) return;
+      e.preventDefault();
+      if (!e.repeat) jump();
+    };
+    addEventListener("pointerdown", down);
+    addEventListener("pointerup", land);
+    addEventListener("pointercancel", land);
+    addEventListener("keydown", key);
+    addEventListener("keyup", land);
+    return () => {
+      removeEventListener("pointerdown", down);
+      removeEventListener("pointerup", land);
+      removeEventListener("pointercancel", land);
+      removeEventListener("keydown", key);
+      removeEventListener("keyup", land);
+    };
+  }, [id]);
+
+  // Devant le chat, on le caresse du bout du doigt ou de la souris.
+  useEffect(() => {
+    if (id !== "chat") return;
+    const stroke = (e: PointerEvent) => (e.type === "pointerdown" || e.buttons > 0) && !(e.target as Element | null)?.closest?.("a, button") && caress();
+    addEventListener("pointerdown", stroke);
+    addEventListener("pointermove", stroke);
+    return () => {
+      removeEventListener("pointerdown", stroke);
+      removeEventListener("pointermove", stroke);
+    };
+  }, [id]);
+
+  if (id === "chat")
+    return (
+      <div className="visit" role="group" aria-label="Le chat du quartier">
+        <button ref={exit} className="visit-act" onClick={caress}>Caresser le chat</button>
+        <button onClick={() => setVisit(null)}>Repartir</button>
+      </div>
+    );
+  if (id === "arcade")
+    return (
+      <div className="visit" role="group" aria-label="Borne d'arcade Saute-flaques">
+        <button ref={exit} className="visit-act">Sauter</button>
+        <button className="visit-quit" onClick={() => setVisit(null)}>Quitter la borne</button>
+      </div>
+    );
   const p = id && projects.find((q) => q.title.toLowerCase().startsWith(id));
   if (!p) return null;
   return (

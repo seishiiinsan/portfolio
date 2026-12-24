@@ -18,7 +18,9 @@ function Project({ id }: { id: ShopId }) {
         <p className="meta">{p.role} · {p.year}</p>
         <p>{p.description}</p>
         <p className="tags">{p.tags.join(" · ")}</p>
-        <EnterShop id={id} title={p.title} />
+        <EnterShop id={id}>{`Entrer dans la boutique ${p.title}`}</EnterShop>
+        {id === "sivat" && <EnterShop id="chat">Caresser le chat du quartier</EnterShop>}
+        {id === "onbo" && <EnterShop id="arcade">Jouer à la borne d&apos;arcade</EnterShop>}
         {p.href && (
           <a className="link" href={p.href} target="_blank" rel="noreferrer">Visiter {p.title}</a>
         )}

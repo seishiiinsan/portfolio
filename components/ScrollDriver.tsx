@@ -1,7 +1,7 @@
 "use client";
 import { useEffect, useRef } from "react";
 import Lenis from "lenis";
-import { ENTER, getVisit, setVisit, subscribeVisit, type ShopId } from "@/lib/visit";
+import { ENTER, getVisit, isShop, NEARBY, setVisit, subscribeVisit, type PlaceId } from "@/lib/visit";
 import { CHAPTERS, world } from "@/lib/world";
 
 /**
@@ -86,14 +86,16 @@ export default function ScrollDriver({ locked }: { locked: boolean }) {
 
     // Entrer dans une boutique : on se place d'abord devant, puis le défilement se fige.
     const onEnter = (e: Event) => {
-      const id = (e as CustomEvent<ShopId>).detail;
-      const at = CHAPTERS.indexOf(id);
+      const id = (e as CustomEvent<PlaceId>).detail;
+      const at = isShop(id) ? CHAPTERS.indexOf(id) : NEARBY[id];
+      const i = Math.floor(at);
+      const y = anchors[i] + ((anchors[i + 1] ?? anchors[i]) - anchors[i]) * (at - i);
       if (getVisit()) return;
       if (Math.abs(world.target - at) < 0.45) return setVisit(id);
       if (!lenis) {
-        scrollTo(0, anchors[at]);
+        scrollTo(0, y);
         setVisit(id);
-      } else lenis.scrollTo(anchors[at], { duration: 1.6, onComplete: () => setVisit(id) });
+      } else lenis.scrollTo(y, { duration: 1.6, onComplete: () => setVisit(id) });
     };
     addEventListener(ENTER, onEnter);
     let since = 0;
@@ -108,15 +110,17 @@ export default function ScrollDriver({ locked }: { locked: boolean }) {
     const leave = () => {
       if (getVisit() && performance.now() - since > 1500) setVisit(null);
     };
-    const onScrollKey = (e: KeyboardEvent) => ["ArrowDown", "ArrowUp", "PageDown", "PageUp"].includes(e.key) && leave();
+    // À la borne, le doigt et les flèches servent à jouer ; devant le chat, le doigt caresse.
+    const leaveByTouch = () => isShop(getVisit() ?? "") && leave();
+    const onScrollKey = (e: KeyboardEvent) => ["ArrowDown", "ArrowUp", "PageDown", "PageUp"].includes(e.key) && getVisit() !== "arcade" && leave();
     addEventListener("wheel", leave, { passive: true });
-    addEventListener("touchmove", leave, { passive: true });
+    addEventListener("touchmove", leaveByTouch, { passive: true });
     addEventListener("keydown", onScrollKey);
 
     return () => {
       removeEventListener(ENTER, onEnter);
       removeEventListener("wheel", leave);
-      removeEventListener("touchmove", leave);
+      removeEventListener("touchmove", leaveByTouch);
       removeEventListener("keydown", onScrollKey);
       offVisit();
       document.removeEventListener("click", onClick);
