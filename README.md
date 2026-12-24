@@ -1,1 +1,14 @@
-# portfolio
+# Portfolio
+
+Portfolio de Gabin Hallosserie : une rue en 3D que l'on descend en faisant défiler la page.
+
+```sh
+npm install
+npm run dev
+```
+
+- `lib/content.ts` : tout le contenu. Les panneaux de la rue et la version texte s'en servent.
+- `components/world/` : la scène (React Three Fiber). `panels.ts` dessine les panneaux, `Ground.tsx` le sol mouillé.
+- `scripts/world/` : la fabrication de la rue elle-même, voir son README.
+
+Trois versions sont servies selon l'appareil : complète sur ordinateur, allégée sur mobile, et une version texte pour les navigateurs sans WebGL 2, l'économie de données ou les animations réduites. Le bouton en haut à droite permet de passer de l'une à l'autre.

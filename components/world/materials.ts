@@ -1,0 +1,98 @@
+import * as THREE from "three";
+import { BAKED_RANGE } from "@/lib/street";
+
+/** Relève l'éclairage cuit à l'exposition choisie pour l'image. */
+export const BAKED_GAIN = 1.9;
+/** Calque des petits objets : visibles à l'image, absents du reflet pour alléger le rendu. */
+export const DETAIL_LAYER = 1;
+
+/** Luminance visible des surfaces émissives (celle de la cuisson est réglée dans build.py). */
+const GLOW: Record<string, number> = {
+  sign: 1.55, window: 1.05, lantern: 2.1, tube: 4.5, tube_warm: 4.2, lamp: 9, tower: 0.42, neon_pink: 1, beacon: 4,
+};
+const GLOW_COLOR: Record<string, [number, number, number]> = {
+  tube: [0.9, 0.96, 1], tube_warm: [1, 0.72, 0.42], lamp: [1, 0.86, 0.66], neon_pink: [5.5, 0.9, 1.9], beacon: [1, 0.06, 0.04], lantern: [1, 0.72, 0.52],
+};
+
+/**
+ * L'éclairage de la rue est précalculé (Cycles) et stocké par sommet dans COLOR_0,
+ * encodé en racine carrée. On l'injecte comme irradiance ; l'environnement ne sert
+ * plus qu'aux reflets, atténués là où la lumière n'arrive pas.
+ */
+function bakedLighting(m: THREE.MeshStandardMaterial) {
+  m.onBeforeCompile = (s) => {
+    s.vertexShader = s.vertexShader
+      .replace("#include <common>", "#include <common>\nvarying vec3 vStreet;")
+      .replace("#include <project_vertex>", "#include <project_vertex>\nvStreet = ( modelMatrix * vec4( transformed, 1.0 ) ).xyz;");
+    s.fragmentShader = s.fragmentShader
+      .replace("#include <common>", "#include <common>\nvarying vec3 vStreet;")
+      .replace("#include <color_fragment>", "")
+      .replace("#include <opaque_fragment>", `${SANITIZE}#include <opaque_fragment>`)
+      .replace(
+        "#include <lights_fragment_maps>",
+        /* glsl */ `
+        vec3 baked = vColor.rgb * vColor.rgb * ${(BAKED_RANGE * BAKED_GAIN).toFixed(2)};
+        // Relief : la lumière vient surtout du milieu de la rue, à hauteur d'enseigne.
+        vec3 toStreet = normalize( vec3( 5.0 * sin( -vStreet.z / 24.0 ), 3.2, vStreet.z ) - vStreet + vec3( 0.0, 0.0, 1.5 ) );
+        vec3 L = normalize( ( viewMatrix * vec4( toStreet, 0.0 ) ).xyz );
+        float relief = clamp( 1.0 + 1.5 * ( dot( normal, L ) - dot( nonPerturbedNormal, L ) ), 0.25, 1.9 );
+        irradiance += baked * relief * PI;
+        float lit = clamp( dot( baked, vec3( 0.4 ) ) * 3.0 + 0.12, 0.0, 1.0 );
+        #if defined( USE_ENVMAP ) && defined( ENVMAP_TYPE_PMREM )
+          radiance += getIBLRadiance( geometryViewDir, geometryNormal, material.roughness ) * lit;
+        #endif
+        `,
+      );
+  };
+  m.customProgramCacheKey = () => "baked";
+}
+
+/** Un seul pixel NaN contaminerait les mipmaps du reflet et du halo : on le neutralise. */
+export const SANITIZE = "if ( ! ( dot( outgoingLight, vec3( 1.0 ) ) < 1.0e4 ) ) outgoingLight = vec3( 0.0 );\n";
+
+function sanitized(m: THREE.MeshStandardMaterial) {
+  m.onBeforeCompile = (s) => {
+    s.fragmentShader = s.fragmentShader.replace("#include <opaque_fragment>", `${SANITIZE}#include <opaque_fragment>`);
+  };
+  m.customProgramCacheKey = () => "sanitized";
+  return m;
+}
+
+export function prepareStreet(root: THREE.Object3D, anisotropy: number) {
+  if (root.userData.prepared) return; // le GLB est mis en cache entre deux montages
+  root.userData.prepared = true;
+  root.traverse((o) => {
+    const mesh = o as THREE.Mesh;
+    if (!mesh.isMesh) return;
+    const src = mesh.material as THREE.MeshStandardMaterial;
+    const name = src.name;
+    if (src.map) src.map.anisotropy = anisotropy;
+    if (src.normalMap) src.normalMap.anisotropy = anisotropy;
+    if (name === "ground") {
+      mesh.visible = false;
+    } else if (name === "window") {
+      mesh.material = sanitized(new THREE.MeshStandardMaterial({
+        name, color: 0x050608, roughness: 0.06, emissive: 0xffffff, emissiveMap: src.map, emissiveIntensity: GLOW.window, envMapIntensity: 1.1,
+      }));
+    } else if (name in GLOW) {
+      const c = GLOW_COLOR[name] ?? [1, 1, 1];
+      mesh.material = new THREE.MeshBasicMaterial({ name, map: src.map, color: new THREE.Color(...c).multiplyScalar(GLOW[name]) });
+    } else if (name === "glass") {
+      mesh.material = sanitized(new THREE.MeshStandardMaterial({ name, color: 0x0b0e12, roughness: 0.03, transparent: true, opacity: 0.16, depthWrite: false, envMapIntensity: 1.6 }));
+      mesh.renderOrder = 2;
+    } else if (name === "chrome") {
+      src.roughness = 0.04;
+      sanitized(src);
+    } else {
+      if (name === "vending") src.emissiveIntensity = 1.25;
+      if (src.normalMap) src.normalScale.setScalar(1.25);
+      if (src.aoMap) src.aoMapIntensity = 0.9;
+      // Tout est humide : un peu plus lisse que la matière sèche.
+      src.roughness *= src.map ? 0.82 : 1;
+      src.vertexColors = true;
+      bakedLighting(src);
+    }
+    mesh.matrixAutoUpdate = false;
+    if (name.startsWith("prop:") || name === "cable" || name === "rubber" || name === "bike") mesh.layers.set(DETAIL_LAYER);
+  });
+}
