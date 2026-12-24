@@ -113,6 +113,11 @@ main { position: relative; }
 .visit > a { background: var(--red); color: #fff; }
 .visit > button:hover { background: #fff; }
 .visit > a:hover { background: #b9271e; }
+.visit > .visit-act { background: var(--red); color: #fff; touch-action: none; }
+.visit > .visit-act:hover { background: #b9271e; }
+.whisper { position: fixed; left: 0; right: 0; bottom: 92px; z-index: 7; text-align: center; pointer-events: none; }
+.whisper span { display: inline-block; max-width: calc(100vw - 32px); padding: 9px 16px; border-radius: 4px; background: var(--night); color: var(--paper); font-weight: 700; animation: whisper 3.6s ease both; }
+@keyframes whisper { 0%, 100% { opacity: 0; } 8%, 85% { opacity: 1; } }
 @keyframes visit { from { opacity: 0; } }
 .enter-shop { font: inherit; border: 0; color: inherit; cursor: pointer; }
 [data-mode="text"] .enter-shop { display: none; }

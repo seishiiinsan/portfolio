@@ -7,6 +7,7 @@ import { resetProgress } from "@/lib/progress";
 import Loader from "./Loader";
 import ScrollDriver from "./ScrollDriver";
 import VisitBar from "./VisitBar";
+import Whisper from "./Whisper";
 
 const load = () => import("./world/World");
 const World = dynamic(load, { ssr: false });
@@ -64,6 +65,7 @@ export default function WorldLayer() {
       </div>
       {mode === "3d" && <ScrollDriver locked={!ready} />}
       {mode === "3d" && <VisitBar />}
+      {mode === "3d" && <Whisper />}
       <Loader ready={ready} />
     </>
   );
