@@ -9,7 +9,7 @@ npm run dev
 
 - `lib/content.ts` : tout le contenu. Les panneaux de la rue et la version texte s'en servent.
 - `components/world/` : la scène (React Three Fiber). `panels.ts` dessine les panneaux, `Ground.tsx` le sol mouillé.
-- `lib/season.ts` : les fêtes, leurs dates et comment en ajouter une. `?fete=noel` ou `?fete=nouvel-an` montre une fête hors saison, `?fete=aucune` la rue ordinaire.
+- `lib/season.ts` : les fêtes, leurs dates et comment en ajouter une. `?fete=` suivi de `nouvel-an`, `saint-valentin`, `cerisiers`, `paques`, `halloween` ou `noel` montre une fête hors saison, `?fete=aucune` la rue ordinaire.
 - `lib/arcade.ts` : « Saute-flaques », le jeu de la borne. `Vending.tsx`, `Arcade.tsx` et le chat (`Life.tsx`) sont les surprises de la rue.
 - `scripts/world/` : la fabrication de la rue elle-même, voir son README.
 

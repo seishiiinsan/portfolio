@@ -1,6 +1,6 @@
 // Les surprises de la rue : ce qu'on y touche répond, par un mot et, si le son est allumé, par un bruit.
 
-export type Noise = "ronron" | "distributeur" | "saut" | "poisson" | "perdu";
+export type Noise = "ronron" | "distributeur" | "saut" | "poisson" | "perdu" | "oeuf";
 type Cue = { noise: Noise; at?: { x: number; z: number } };
 
 const listeners = new Set<(c: Cue) => void>();

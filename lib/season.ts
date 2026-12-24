@@ -11,6 +11,10 @@ type Season = { id: string } & ({ from: [number, number]; to: [number, number] }
 const SEASONS = [
   { id: "nouvel-an", from: [12, 31], to: [1, 1] },
   { id: "noel", from: [12, 1], to: [1, 6] },
+  { id: "saint-valentin", from: [2, 7], to: [2, 14] },
+  { id: "paques", easter: [-7, 1] },
+  { id: "cerisiers", from: [3, 20], to: [4, 14] },
+  { id: "halloween", from: [10, 20], to: [11, 1] },
 ] as const satisfies readonly Season[];
 
 export type SeasonId = (typeof SEASONS)[number]["id"];

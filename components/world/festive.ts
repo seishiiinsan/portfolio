@@ -120,3 +120,143 @@ export function painted(color: THREE.ColorRepresentation, gloss = 0, map?: THREE
         ${OUT}`,
   });
 }
+
+/** Point du sol : le long de la rue, en travers, et hauteur. */
+export const ground = (s: number, u: number, y = 0) => new THREE.Vector3(curveX(s) + u, y, -s);
+/** De part et d'autre du portique ; sur un écran étroit, on se serre pour rester dans le cadre. */
+export const gates = () => [-1, 1].map((side) => ({ side, at: ground(0.6, side * (innerHeight > innerWidth ? 1.75 : 2.55)) }));
+/** Places libres au pied des façades. */
+export const NOOKS: [number, number][] = [[4.3, -3.25], [15.2, -3.3], [24.2, 3.3], [31.2, -3.3], [44.2, 3.3], [57, -3.3], [70, 3.3], [85, -3.3], [97.6, -3.3]];
+
+type Fall = { count: number; tints: [THREE.Color, THREE.Color]; size: number; speed: number };
+
+const PETAL = /* glsl */ `
+  // Pétale : une goutte échancrée au bout.
+  float petal( vec2 q ) {
+    float w = 0.72 * sqrt( max( 0.0, 1.0 - q.y * q.y ) ) * ( 0.8 + 0.25 * q.y );
+    return smoothstep( 0.0, 0.12, w - abs( q.x ) ) * smoothstep( 0.0, 0.1, 1.0 - q.y - 0.32 * max( 0.0, 1.0 - abs( q.x ) * 4.0 ) );
+  }`;
+
+/** Pétales ou confettis qui tournoient autour du visiteur ; `uAmount` en règle la densité. */
+export function falling({ count, tints, size, speed }: Fall) {
+  const g = new THREE.InstancedBufferGeometry();
+  g.setAttribute("position", new THREE.Float32BufferAttribute([-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0], 3));
+  g.setIndex([0, 1, 2, 0, 2, 3]);
+  g.setAttribute("aSeed", new THREE.InstancedBufferAttribute(Float32Array.from({ length: count * 4 }, (_, i) => draw(i, 8)), 4));
+  g.instanceCount = count;
+  const m = new THREE.ShaderMaterial({
+    uniforms: { ...uniforms(), uAmount: { value: 1 }, uA: { value: tints[0] }, uB: { value: tints[1] } },
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    vertexShader: /* glsl */ `
+      attribute vec4 aSeed; varying vec2 vQ; varying float vA, vZ, vK, vL; uniform float uAmount;
+      ${PULSE_GLSL}
+      const vec3 BOX = vec3( 9.0, 7.0, 20.0 );
+      void main() {
+        float w = aSeed.w * 6.2831;
+        float fast = ${speed.toFixed(2)} * ( 0.7 + 0.6 * fract( aSeed.w * 5.0 ) );
+        vec3 p = aSeed.xyz * BOX + vec3( 0.35, -1.0, 0.12 ) * fast * uTime;
+        p += vec3( sin( uTime * 1.1 + w ), 0.25 * sin( uTime * 2.2 + w ), cos( uTime * 0.8 + w * 1.7 ) ) * 0.28;
+        vec3 o = cameraPosition - vec3( 4.5, 2.4, 18.0 );
+        p = o + mod( p - o, BOX );
+        // Chacun tourne sur lui-même autour de deux axes.
+        float a = uTime * ( 1.0 + 1.6 * aSeed.x ) + w, b = uTime * ( 0.7 + aSeed.y ) + w * 2.0;
+        vec3 x = vec3( cos( a ), 0.0, sin( a ) );
+        vec3 y = vec3( -sin( a ) * sin( b ), cos( b ), cos( a ) * sin( b ) );
+        float d = distance( p, cameraPosition );
+        p += ( x * position.x + y * position.y ) * ${size.toFixed(4)} * ( 0.7 + 0.6 * aSeed.z );
+        float axis = 5.0 * sin( -p.z / 24.0 );
+        vA = smoothstep( 0.8, 1.8, d ) * smoothstep( 18.0, 13.0, d ) * step( abs( p.x - axis ), 3.4 ) * step( 0.0, p.y ) * step( fract( aSeed.w * 13.0 ), uAmount );
+        vL = 0.55 + 0.45 * abs( cross( x, y ).y );
+        vQ = position.xy; vZ = p.z; vK = fract( aSeed.w * 7.0 );
+        gl_Position = projectionMatrix * viewMatrix * vec4( p, 1.0 );
+      }`,
+    fragmentShader: /* glsl */ `
+      varying vec2 vQ; varying float vA, vZ, vK, vL; uniform vec3 uA, uB;
+      ${PULSE_GLSL}
+      ${PETAL}
+      void main() {
+        float a = vA * petal( vQ );
+        if ( a < 0.02 ) discard;
+        vec3 l = mix( vec3( 0.75, 0.7, 0.95 ), vec3( 1.2, 0.86, 0.62 ), 0.5 + 0.5 * sin( vZ * 0.8 ) );
+        gl_FragColor = vec4( mix( uA, uB, vK ) * l * vL * ( 0.8 + 0.25 * vQ.y ) * dawn( vZ ), a );
+        ${OUT}`,
+  });
+  const o = new THREE.Mesh(g, m);
+  o.frustumCulled = false;
+  o.renderOrder = 4;
+  o.layers.set(DETAIL_LAYER);
+  return o;
+}
+
+/** Pétales tombés, plus nombreux le long des trottoirs. */
+export function fallen(count: number, tints: [THREE.Color, THREE.Color], size: number) {
+  const g = new THREE.InstancedBufferGeometry();
+  g.setAttribute("position", new THREE.Float32BufferAttribute([-1, 0, 1, 1, 0, 1, 1, 0, -1, -1, 0, -1], 3));
+  g.setIndex([0, 1, 2, 0, 2, 3]);
+  const at: number[] = [];
+  for (let i = 0; i < count; i++) {
+    // Par plaques, là où le vent les a poussés.
+    const patch = Math.floor(draw(i, 1) * 90);
+    const s = -9 + draw(patch, 2) * 116 + (draw(i, 3) + draw(i, 4) - 1) * 2.6;
+    const side = draw(patch, 5) < 0.5 ? -1 : 1;
+    const u = side * (3.55 - 2.9 * draw(i, 6) ** 2.2);
+    at.push(curveX(s) + u, -s, draw(i, 7) * 6.283, size * (0.7 + 0.6 * draw(i, 8)));
+  }
+  g.setAttribute("aAt", new THREE.InstancedBufferAttribute(new Float32Array(at), 4));
+  g.instanceCount = count;
+  const m = new THREE.ShaderMaterial({
+    uniforms: { ...uniforms(), uA: { value: tints[0] }, uB: { value: tints[1] } },
+    transparent: true,
+    depthWrite: false,
+    vertexShader: /* glsl */ `
+      attribute vec4 aAt; varying vec2 vQ; varying float vZ, vK, vD;
+      ${PULSE_GLSL}
+      void main() {
+        float c = cos( aAt.z ), s = sin( aAt.z );
+        vec3 p = vec3( aAt.x, 0.0, aAt.y ) + vec3( c * position.x + s * position.z, 0.0, c * position.z - s * position.x ) * aAt.w;
+        p.y = 0.014;
+        vQ = position.xz; vZ = p.z; vK = fract( aAt.z * 5.0 ); vD = distance( p, cameraPosition );
+        gl_Position = projectionMatrix * viewMatrix * vec4( p, 1.0 );
+      }`,
+    fragmentShader: /* glsl */ `
+      varying vec2 vQ; varying float vZ, vK, vD; uniform vec3 uA, uB;
+      ${PULSE_GLSL}
+      ${VEIL}
+      ${PETAL}
+      void main() {
+        float a = petal( vQ ) * 0.92;
+        if ( a < 0.02 ) discard;
+        vec3 l = mix( vec3( 0.5, 0.47, 0.66 ), vec3( 0.85, 0.62, 0.46 ), 0.5 + 0.5 * sin( vZ * 0.8 ) );
+        gl_FragColor = vec4( mix( mix( uA, uB, vK ) * l * dawn( vZ ), ${HAZE}, veil( vD ) ), a );
+        ${OUT}`,
+  });
+  const o = new THREE.Mesh(g, m);
+  o.frustumCulled = false;
+  o.renderOrder = 1;
+  o.layers.set(DETAIL_LAYER);
+  return o;
+}
+
+/** Contour d'un cœur, haut d'environ 1, centré. */
+export function heart(size = 1) {
+  const s = new THREE.Shape();
+  const n = 48;
+  for (let i = 0; i <= n; i++) {
+    const t = (i / n) * Math.PI * 2;
+    const x = 16 * Math.sin(t) ** 3;
+    const y = 13 * Math.cos(t) - 5 * Math.cos(2 * t) - 2 * Math.cos(3 * t) - Math.cos(4 * t);
+    if (i) s.lineTo((x / 30) * size, ((y + 2.5) / 30) * size);
+    else s.moveTo((x / 30) * size, ((y + 2.5) / 30) * size);
+  }
+  return s;
+}
+
+/** Même objet posé à plusieurs endroits. */
+export function copies(g: THREE.BufferGeometry, m: THREE.Material, at: THREE.Matrix4[]) {
+  const o = new THREE.InstancedMesh(g, m, at.length);
+  at.forEach((k, i) => o.setMatrixAt(i, k));
+  o.frustumCulled = false;
+  return o;
+}

@@ -22,10 +22,15 @@ import { AWAKE, powerAt, pulse } from "./pulse";
 import { touchable } from "./touch";
 import Vending from "./Vending";
 
-/** Décor de chaque fête, chargé seulement pendant celle-ci (dates dans lib/season.ts). */
-const DECOR: Record<SeasonId, { Decor: ComponentType<{ lite: boolean }>; weather: "neige" | "sec" | "pluie" }> = {
-  "nouvel-an": { Decor: lazy(() => import("./NewYear")), weather: "sec" },
-  noel: { Decor: lazy(() => import("./Christmas")), weather: "neige" },
+type Weather = "neige" | "sec" | "pluie";
+/** Décor de chaque fête, chargé seulement pendant celle-ci (dates dans lib/season.ts). `sky` : clarté du ciel. */
+const DECOR: Record<SeasonId, { Decor: ComponentType<{ lite: boolean }>; weather: Weather; sky: number }> = {
+  "nouvel-an": { Decor: lazy(() => import("./NewYear")), weather: "sec", sky: 0.16 },
+  noel: { Decor: lazy(() => import("./Christmas")), weather: "neige", sky: 1 },
+  "saint-valentin": { Decor: lazy(() => import("./Valentine")), weather: "sec", sky: 0.8 },
+  paques: { Decor: lazy(() => import("./Easter")), weather: "sec", sky: 1.1 },
+  cerisiers: { Decor: lazy(() => import("./Blossom")), weather: "sec", sky: 1 },
+  halloween: { Decor: lazy(() => import("./Halloween")), weather: "pluie", sky: 0.3 },
 };
 
 const FOG = "#4a4266";
@@ -386,8 +391,8 @@ export default function World({ lite, fonts, onReady }: { lite: boolean; fonts: 
   const [effects, setEffects] = useState(!lite);
   const [{ Decor, weather }] = useState(() => {
     const id = getSeason();
-    const season = id ? DECOR[id] : { Decor: null, weather: "pluie" };
-    pulse.sky.value = id === "nouvel-an" ? 0.16 : 1;
+    const season = id ? DECOR[id] : { Decor: null, weather: "pluie" as Weather, sky: 1 };
+    pulse.sky.value = season.sky;
     pulse.snow.value = season.weather === "neige" ? 1 : 0;
     return season;
   });

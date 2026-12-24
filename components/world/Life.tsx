@@ -4,11 +4,12 @@ import { useEffect, useMemo } from "react";
 import * as THREE from "three";
 import { mergeVertices } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { curveSlope, curveX, panes } from "@/lib/street";
-import { getSeason } from "@/lib/season";
+import { getSeason, type SeasonId } from "@/lib/season";
 import { onCue, PURR } from "@/lib/surprise";
 import { enter } from "@/lib/visit";
 import { world } from "@/lib/world";
 import { draw, FIGURE_LIGHT, FOG_GLSL, OUT, uniforms } from "./figure";
+import { headgear } from "./hats";
 import { useGlb } from "./load";
 import { DETAIL_LAYER } from "./materials";
 import People from "./People";
@@ -177,40 +178,6 @@ export function catPose() {
   return { eye: at(0.92, 0.27), center: at(0, 0.15), before: at(1.9, 0.45) };
 }
 
-/** Bonnet de Noël, posé entre les oreilles ; il tourne avec la tête. */
-function santaHat() {
-  const head = new THREE.Group();
-  head.position.z = 0.03 * CAT_SCALE;
-  const at = new THREE.Group();
-  at.position.set(0.004, 0.258, 0.022).multiplyScalar(CAT_SCALE);
-  at.rotation.set(-0.12, -0.45, 0.16);
-  at.scale.setScalar(CAT_SCALE);
-  const cloth = (r: number, g: number, b: number) =>
-    new THREE.ShaderMaterial({
-      uniforms: { ...uniforms(), uColor: { value: new THREE.Color(r, g, b) } },
-      vertexShader: "varying vec3 vN, vP; void main() { vec4 w = modelMatrix * vec4( position, 1.0 ); vP = w.xyz; vN = normalize( mat3( modelMatrix ) * normal ); gl_Position = projectionMatrix * viewMatrix * w; }",
-      fragmentShader: `varying vec3 vN, vP; uniform vec3 uColor; ${PULSE_GLSL} ${FIGURE_LIGHT}
-        void main() { gl_FragColor = vec4( uColor * street( normalize( vN ), vec3( 0.0 ), 1.0 ) * dawn( vP.z ), 1.0 ); ${OUT}`,
-    });
-  const red = cloth(0.75, 0.03, 0.025);
-  const white = cloth(0.95, 0.92, 0.88);
-  // Cône mou, dont la pointe retombe sur le côté.
-  const cone = new THREE.CylinderGeometry(0.004, 0.034, 0.085, 18, 8, true);
-  const p = cone.getAttribute("position");
-  for (let i = 0; i < p.count; i++) {
-    const k = p.getY(i) / 0.085 + 0.5;
-    p.setXYZ(i, p.getX(i) - 0.05 * k * k, p.getY(i) + 0.0425 - 0.035 * k * k * k, p.getZ(i));
-  }
-  cone.computeVertexNormals();
-  const tip = new THREE.Mesh(new THREE.SphereGeometry(0.012, 12, 10), white);
-  tip.position.set(-0.052, 0.05, 0);
-  const brim = new THREE.Mesh(new THREE.TorusGeometry(0.034, 0.0085, 10, 24).rotateX(Math.PI / 2), white);
-  at.add(new THREE.Mesh(cone, red), tip, brim);
-  head.add(at);
-  head.traverse((o) => o.layers.enable(DETAIL_LAYER));
-  return head;
-}
-
 /** Moustaches, plantées de part et d'autre de la truffe. */
 function whiskers(skin: THREE.BufferGeometry) {
   const p = skin.getAttribute("position");
@@ -240,7 +207,7 @@ function whiskers(skin: THREE.BufferGeometry) {
   return o;
 }
 
-function Cat({ source, hat }: { source: THREE.Mesh; hat: boolean }) {
+function Cat({ source, season }: { source: THREE.Mesh; season?: SeasonId }) {
   const mesh = useMemo(() => {
     // Une seule normale par point : la peau ne s'ouvre pas quand il respire.
     const raw = unpack(source);
@@ -327,12 +294,18 @@ function Cat({ source, hat }: { source: THREE.Mesh; hat: boolean }) {
     o.position.set(curveX(CAT.s) + CAT.u, CAT.y, -CAT.s);
     o.rotation.y = CAT_YAW;
     o.layers.enable(DETAIL_LAYER);
-    const head = hat ? santaHat() : new THREE.Group();
+    const head = new THREE.Group();
     head.position.z = 0.03 * CAT_SCALE;
+    const gear = headgear(season);
+    if (gear) {
+      gear.position.multiplyScalar(CAT_SCALE);
+      gear.scale.setScalar(CAT_SCALE);
+      head.add(gear);
+    }
     head.add(whiskers(g));
     o.add(head);
     return o;
-  }, [source, hat]);
+  }, [source, season]);
   useDispose(mesh);
   const pet = useMemo(() => ({ left: 0, hit: new THREE.SphereGeometry(0.26, 12, 8).translate(curveX(CAT.s) + CAT.u, CAT.y + 0.17, -CAT.s) }), []);
   useEffect(() => () => pet.hit.dispose(), [pet]);
@@ -362,7 +335,7 @@ export default function Life({ lite, rain, dry }: { lite: boolean; rain: boolean
   const { nodes } = useGlb("/world/life.glb") as unknown as { nodes: Record<string, THREE.Mesh> };
   return (
     <>
-      <Cat source={nodes.cat} hat={getSeason() === "noel"} />
+      <Cat source={nodes.cat} season={getSeason()} />
       <People lite={lite} dry={dry} />
       {!world.reduced && <Steam />}
       {rain && !world.reduced && <Rain count={lite ? 500 : 1700} />}
