@@ -112,6 +112,20 @@ def unbury(P, C):
     return np.where(lit[:, None], np.maximum(C, near * 0.25), near * 0.85)
 
 
+def even(P, N, C, radius=0.45):
+    """Adoucit la lumière des murs intérieurs : on les voit de près, et leur maillage lâche laisserait des taches."""
+    key, first, inv = np.unique(np.round(np.hstack([P * 200, N * 10])).astype(np.int64), axis=0, return_index=True, return_inverse=True)
+    p, n, c = P[first], N[first], C[first]
+    out = c.copy()
+    w0 = np.where(c.max(1) > 0.03, 1.0, 0.06)  # un sommet caché derrière un meuble cuit au noir
+    for i in range(0, len(p), 512):
+        q = slice(i, i + 512)
+        d = ((p[q, None] - p[None]) ** 2).sum(2)
+        w = np.exp(-d / (2 * radius**2)) * (d < (3 * radius) ** 2) * ((n[q] @ n.T) > 0.95) * w0
+        out[q] = w @ c / w.sum(1, keepdims=True)
+    return out[inv.ravel()]
+
+
 def add_mesh(name, P, N, U, C):
     """Soude les coins identiques et ajoute le maillage au fichier en cours."""
     # Remet dans le bon sens les triangles retournés par la simplification.
@@ -155,6 +169,14 @@ def write_glb(file, names, split=False):
         C = npz[f"{name}|c"] if f"{name}|c" in npz else None
         if name.startswith("scan"):
             C = unbury(P, C)
+        if name.startswith("wall_"):
+            C = even(P, N, C)
+        elif name in ("parquet", "terrazzo"):
+            C = even(P, N, C, 0.2)
+        elif name == "white":
+            inside = (N[:, 2] < -0.9) & (P[:, 2] > 2.3) & (P[:, 2] < 2.9)  # plafonds
+            C = C.copy()
+            C[inside] = even(P[inside], N[inside], C[inside])
         materials.append(pbr_material(name))
         part = np.floor(np.repeat(P.reshape(-1, 3, 3).mean(1)[:, 1], 3) / CHUNK) if split else np.zeros(len(P))
         for k in np.unique(part):

@@ -23,6 +23,8 @@ export type Project = {
   description: string;
   tags: string[];
   href?: string;
+  /** Capture du projet (chemin sous /public), affichée dans sa boutique. */
+  image?: string;
   accent: string;
 };
 
@@ -50,9 +52,10 @@ export const projects: Project[] = [
     title: "Rinku Studio",
     year: "2026",
     role: "Fondation du studio",
-    description: "Studio de création de SaaS.",
+    description: "Studio indépendant de deux développeurs, qui conçoit et édite ses propres SaaS.",
     tags: ["Studio", "SaaS"],
     href: "https://rinku-studio.fr",
+    image: "/projets/rinku.webp",
     accent: "#f0e0dc",
   },
 ];

@@ -1,13 +1,15 @@
+import EnterShop from "@/components/EnterShop";
 import ModeToggle from "@/components/ModeToggle";
 import SoundToggle from "@/components/SoundToggle";
 import WorldLayer from "@/components/WorldLayer";
+import type { ShopId } from "@/lib/visit";
 import { education, experiences, profile, projects, services } from "@/lib/content";
 
 // Le contenu est toujours présent dans le HTML. En mode 3D il devient invisible à l'écran
 // (mais lisible par les lecteurs d'écran et les moteurs) et la rue l'affiche sur ses enseignes ;
 // en mode texte, c'est la page elle-même.
 
-function Project({ id }: { id: string }) {
+function Project({ id }: { id: ShopId }) {
   const p = projects.find((q) => q.title.toLowerCase().startsWith(id))!;
   return (
     <section id={id} className="chapter project" data-project={id}>
@@ -16,6 +18,7 @@ function Project({ id }: { id: string }) {
         <p className="meta">{p.role} · {p.year}</p>
         <p>{p.description}</p>
         <p className="tags">{p.tags.join(" · ")}</p>
+        <EnterShop id={id} title={p.title} />
         {p.href && (
           <a className="link" href={p.href} target="_blank" rel="noreferrer">Visiter {p.title}</a>
         )}

@@ -29,4 +29,6 @@ export const world = {
   /** Pas franchis depuis l'arrivée (fractionnaire) et allure entre 0 et 1. */
   steps: 0,
   pace: 0,
+  /** 0 dans la rue, 1 au milieu d'une boutique. */
+  inside: 0,
 };

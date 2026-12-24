@@ -9,7 +9,6 @@
 html { background: var(--night); }
 html.lenis { height: auto; }
 .lenis.lenis-smooth { scroll-behavior: auto !important; }
-.lenis.lenis-stopped { overflow: clip; }
 body { color: var(--paper); font: 500 17px/1.6 var(--text), system-ui, sans-serif; -webkit-font-smoothing: antialiased; }
 a { color: inherit; }
 h1, h2 { font-family: var(--display), system-ui, sans-serif; font-weight: 400; line-height: 1.1; text-wrap: balance; }
@@ -58,10 +57,19 @@ main { position: relative; }
 [data-mode="3d"] .hero { height: 100svh; }
 [data-mode="3d"] .content { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 [data-mode="3d"] .content:focus-within { position: fixed; inset: auto auto 26px 28px; width: auto; height: auto; clip-path: none; z-index: 6; }
-[data-mode="3d"] .content:focus-within > :not(a) { display: none; }
+[data-mode="3d"] .content:focus-within > :not(:focus) { display: none; }
 [data-mode="3d"] .content .link { display: inline-block; padding: 11px 17px; background: var(--night); font-weight: 700; }
 [data-mode="3d"] .hero-name { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
 [data-mode="3d"] .contact { display: flex; align-items: flex-end; justify-content: flex-start; padding: 0 28px 34px; }
+
+.visit { position: fixed; left: 50%; bottom: 26px; z-index: 8; display: flex; gap: 10px; transform: translateX(-50%); animation: visit .6s 1.7s ease both; }
+.visit > * { font: inherit; font-weight: 700; white-space: nowrap; padding: 11px 17px; border: 0; border-radius: 4px; background: var(--paper); color: var(--night); text-decoration: none; cursor: pointer; }
+.visit > a { background: var(--red); color: #fff; }
+.visit > button:hover { background: #fff; }
+.visit > a:hover { background: #b9271e; }
+@keyframes visit { from { opacity: 0; } }
+.enter-shop { font: inherit; border: 0; color: inherit; cursor: pointer; }
+[data-mode="text"] .enter-shop { display: none; }
 
 /* Version texte */
 [data-mode="text"] { scroll-behavior: smooth; scroll-padding-top: 80px; }
@@ -95,8 +103,11 @@ main { position: relative; }
   [data-mode="text"] .chapter:not(.hero) { padding-inline: 16px; }
   [data-mode="text"] .project .content { padding: 30px 22px; }
   .contact-links a { padding: 10px 13px; font-size: 15px; }
+  .visit { bottom: 20px; gap: 8px; }
+  .visit > * { padding: 11px 12px; font-size: 14px; }
 }
 @media (prefers-reduced-motion: reduce) {
   [data-mode="text"] { scroll-behavior: auto; }
   .world > div { transition: none; }
+  .visit { animation: none; }
 }

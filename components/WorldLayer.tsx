@@ -4,6 +4,7 @@ import { Component, useCallback, useEffect, useState, useSyncExternalStore, type
 import { getMode, getServerMode, setMode, subscribeMode } from "@/lib/mode";
 import type { Fonts } from "./world/panels";
 import ScrollDriver from "./ScrollDriver";
+import VisitBar from "./VisitBar";
 
 const World = dynamic(() => import("./world/World"), { ssr: false });
 
@@ -57,6 +58,7 @@ export default function WorldLayer() {
         )}
       </div>
       {mode === "3d" && <ScrollDriver />}
+      {mode === "3d" && <VisitBar />}
       {mode === "3d" && !ready && <p className="loading" role="status">La rue va s’allumer…</p>}
     </>
   );
