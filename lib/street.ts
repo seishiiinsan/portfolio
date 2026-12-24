@@ -6,6 +6,9 @@ import { CHAPTERS, type ChapterId } from "./world";
 
 export type Panel = { center: number[]; right: number[]; normal: number[]; w: number; h: number };
 export const panels = layout.panels as Record<string, Panel>;
+/** Vitres des boutiques et point de vue depuis lequel leur reflet a été calculé. */
+export const panes = layout.panes as { center: number[]; right: number[]; w: number; h: number }[];
+export const probe = { ...layout.probe, across: layout.across };
 export const BAKED_RANGE = layout.range;
 
 export const curveX = (s: number) => 5 * Math.sin(s / 24);

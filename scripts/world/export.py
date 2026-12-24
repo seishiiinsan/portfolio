@@ -1,4 +1,4 @@
-"""Assemble out/street.glb (non compressé) et les textures du site à partir de la cuisson.
+"""Assemble out/street.glb et out/shops.glb (non compressés) et les textures du site à partir de la cuisson.
 
 Usage : python export.py <dossier de travail> <public/world>
 """
@@ -20,12 +20,11 @@ src = (Path(__file__).parent / "build.py").read_text()
 ns = {}
 exec(src[src.index("RANGE = ") : src.index("def log")], ns)
 PBR, PLAIN, IMAGED, RANGE = (ns[k] for k in ("PBR", "PLAIN", "IMAGED", "RANGE"))
-UNLIT = ns["UNLIT"]
+SHOP = ns["SHOP"]
 
 npz = np.load(OUT / "street.npz")
 names = sorted({k.split("|")[0] for k in npz.files})
-blob = bytearray()
-views, accs, images, textures, materials, meshes, nodes = [], [], [], [], [], [], []
+CHUNK = 28.0  # longueur de rue par morceau : la carte graphique saute ceux hors champ
 
 
 def view(b, target=None):
@@ -41,13 +40,10 @@ def acc(a, ctype, kind, target, **kw):
     return len(accs) - 1
 
 
-seen = {}
-
-
-def tex(path, size):
+def tex(path, size, mode="RGB"):
     key = (str(path), size)
     if key not in seen:
-        im = Image.open(path).convert("RGB")
+        im = Image.open(path).convert(mode)
         if im.width > size:
             im = im.resize((size, size * im.height // im.width), Image.LANCZOS)
         p = OUT / "t.png"
@@ -75,8 +71,17 @@ def pbr_material(name):
         q = gm["pbrMetallicRoughness"]
         p.update(baseColorTexture=tex(uri(q["baseColorTexture"]), 512), metallicRoughnessTexture=tex(uri(q["metallicRoughnessTexture"]), 256))
         m["normalTexture"] = tex(uri(gm["normalTexture"]), 512)
+    elif name in ("scan", "scan_leaf"):
+        t = lambda k, n, mode="RGB": tex(W / "tex" / f"scan_{k}.png", n, mode)
+        p.update(baseColorTexture=t("diffuse", 4096, "RGBA"), metallicRoughnessTexture=t("arm", 1024))
+        m["normalTexture"] = t("normal", 2048)
+        if name == "scan_leaf":
+            m.update(alphaMode="MASK", alphaCutoff=0.45, doubleSided=True)
+    elif name == "vinyl":
+        m["alphaMode"] = "BLEND"
+        p.update(baseColorTexture=tex(W / "tex" / "vinyl.png", 1024, "RGBA"), roughnessFactor=0.6, metallicFactor=0)
     elif name in IMAGED:
-        p.update(baseColorTexture=tex(W / "tex" / IMAGED[name], 1024), roughnessFactor=0.35 if name == "vending" else 0.6, metallicFactor=0)
+        p.update(baseColorTexture=tex(W / "tex" / IMAGED[name], 2048 if name == "books" else 1024), roughnessFactor=0.35 if name == "vending" else 0.6, metallicFactor=0)
         if name == "vending":
             m["emissiveTexture"] = tex(W / "tex" / "vending_e.png", 1024)
             m["emissiveFactor"] = [1, 1, 1]
@@ -91,15 +96,29 @@ def pbr_material(name):
     return m
 
 
-tot = 0
-for name in names:
-    if name == "ground":
-        P, N, U = (npz[f"ground|{c}"] for c in "pnu")
-    else:
-        P, N, U = (npz[f"{name}|{c}"] for c in "pnu")
-    C = npz[f"{name}|c"] if f"{name}|c" in npz.files else None
-    key = np.round(np.hstack([P * 1000, N * 60, U * 4000])).astype(np.int64)
-    _, first, inv = np.unique(key, axis=0, return_index=True, return_inverse=True)
+def unbury(P, C):
+    """Un sommet enfoncé dans la matière cuit au noir et tache tout le triangle : on lui donne la lumière voisine."""
+    _, v = np.unique(np.floor(P / 0.22).astype(np.int64), axis=0, return_inverse=True)
+    v, lit = v.ravel(), C.max(1) > 0.004
+    n = np.maximum(np.bincount(v, lit), 1)
+    near = np.stack([np.bincount(v, C[:, i] * lit) / n for i in range(3)], 1)[v]
+    return np.where(lit[:, None], np.maximum(C, near * 0.25), near * 0.85)
+
+
+def add_mesh(name, P, N, U, C):
+    """Soude les coins identiques et ajoute le maillage au fichier en cours."""
+    # Remet dans le bon sens les triangles retournés par la simplification.
+    a, b, c = (P[i::3] for i in range(3))
+    back = np.repeat((np.cross(b - a, c - a) * (N[::3] + N[1::3] + N[2::3])).sum(1) < 0, 3)
+    turn = np.arange(len(P)).reshape(-1, 3)[:, [0, 2, 1]].ravel()
+    order = np.where(back, turn, np.arange(len(P)))
+    P, N, U = P[order], N[order], U[order]
+    C = None if C is None else C[order]
+    # Objets simplifiés : normales et UV voisines sont confondues puis moyennées.
+    fn, fu = (1.4, 900) if name.startswith("scan") else (60, 4000)
+    key = np.round(np.hstack([P * 1000, N * fn, U * fu])).astype(np.int64)
+    _, first, inv, n = np.unique(key, axis=0, return_index=True, return_inverse=True, return_counts=True)
+    N, U, C = (a if a is None else (np.stack([np.bincount(inv.ravel(), a[:, i]) for i in range(a.shape[1])], 1) / n[:, None])[inv.ravel()] for a in (N, U, C))
     P, N, U = P[first], N[first], U[first].copy()
     U[:, 1] = 1 - U[:, 1]
     pos = np.stack([P[:, 0], P[:, 2], -P[:, 1]], 1).astype(np.float32)
@@ -115,25 +134,41 @@ for name in names:
         c = np.sqrt(np.clip(C[first] / RANGE, 0, 1))
         c = np.hstack([c, np.ones((len(c), 1))])
         at["COLOR_0"] = acc(np.round(c * 65535).astype(np.uint16), 5123, "VEC4", 34962, normalized=True)
-    materials.append(pbr_material(name))
     meshes.append(dict(name=name, primitives=[dict(attributes=at, indices=acc(idx.ravel(), 5125, "SCALAR", 34963), material=len(materials) - 1)]))
     nodes.append(dict(name=name, mesh=len(meshes) - 1))
-    tot += len(pos)
     print(f"{name:22s} {len(pos):7d} sommets {len(idx):7d} triangles")
-print("total", tot)
 
-while len(blob) % 4:
-    blob.append(0)
-g = dict(
-    asset=dict(version="2.0", generator="portfolio/scripts/world"), scene=0, scenes=[dict(nodes=list(range(len(nodes))))], nodes=nodes, meshes=meshes,
-    materials=materials, textures=textures, images=images, samplers=[dict(magFilter=9729, minFilter=9987, wrapS=10497, wrapT=10497)],
-    accessors=accs, bufferViews=views, buffers=[dict(byteLength=len(blob))],
-)
-j = json.dumps(g).encode()
-j += b" " * (-len(j) % 4)
-with open(OUT / "street.glb", "wb") as f:
-    f.write(struct.pack("<III", 0x46546C67, 2, 28 + len(j) + len(blob)))
-    f.write(struct.pack("<II", len(j), 0x4E4F534A) + j + struct.pack("<II", len(blob), 0x004E4942) + blob)
+
+def write_glb(file, names, split=False):
+    global blob, views, accs, images, textures, materials, meshes, nodes, seen
+    blob = bytearray()
+    views, accs, images, textures, materials, meshes, nodes, seen = [], [], [], [], [], [], [], {}
+    for name in names:
+        P, N, U = (npz[f"{name}|{c}"] for c in "pnu")
+        C = npz[f"{name}|c"] if f"{name}|c" in npz.files else None
+        if name.startswith("scan"):
+            C = unbury(P, C)
+        materials.append(pbr_material(name))
+        part = np.floor(np.repeat(P.reshape(-1, 3, 3).mean(1)[:, 1], 3) / CHUNK) if split else np.zeros(len(P))
+        for k in np.unique(part):
+            i = part == k
+            add_mesh(name, P[i], N[i], U[i], None if C is None else C[i])
+    while len(blob) % 4:
+        blob.append(0)
+    g = dict(
+        asset=dict(version="2.0", generator="portfolio/scripts/world"), scene=0, scenes=[dict(nodes=list(range(len(nodes))))], nodes=nodes, meshes=meshes,
+        materials=materials, textures=textures, images=images, samplers=[dict(magFilter=9729, minFilter=9987, wrapS=10497, wrapT=10497)],
+        accessors=accs, bufferViews=views, buffers=[dict(byteLength=len(blob))],
+    )
+    j = json.dumps(g).encode()
+    j += b" " * (-len(j) % 4)
+    with open(OUT / file, "wb") as f:
+        f.write(struct.pack("<III", 0x46546C67, 2, 28 + len(j) + len(blob)))
+        f.write(struct.pack("<II", len(j), 0x4E4F534A) + j + struct.pack("<II", len(blob), 0x004E4942) + blob)
+
+
+write_glb("street.glb", [n for n in names if n not in SHOP])
+write_glb("shops.glb", [n for n in names if n in SHOP], split=True)
 
 
 # --- images du site -------------------------------------------------------------
@@ -163,6 +198,14 @@ sqrt8(top, 4.0).save(PUB / "sky.webp", quality=88)
 e = hdr(OUT / "env.hdr")
 e = np.roll(e, -e.shape[1] // 4, axis=1)
 sqrt8(e, 16.0).save(PUB / "env.webp", quality=92)
+
+# Reflets des vitres, rangés sur quatre colonnes dans l'ordre de layout["panes"].
+pw, ph = layout["probe"]["w"], layout["probe"]["h"]
+cells = [hdr(OUT / f"probe_{i}.hdr") for i in range(len(layout["panes"]))]
+sheet = np.zeros((math.ceil(len(cells) / 4) * ph, 4 * pw, 3), np.float32)
+for i, c in enumerate(cells):
+    sheet[i // 4 * ph : (i // 4 + 1) * ph, i % 4 * pw : (i % 4 + 1) * pw] = c
+sqrt8(sheet, 16.0).save(PUB / "panes.webp", quality=84)
 
 L = np.load(OUT / "ground_light.npy")
 for _ in range(2):  # lisse le bruit de cuisson : l'éclairage du sol varie lentement

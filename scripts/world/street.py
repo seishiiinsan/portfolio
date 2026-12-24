@@ -5,6 +5,7 @@ import random
 import numpy as np
 
 from geometry import RX, RZ, S, Scene, T
+from shops import HOURS, OPEN, THEME, Shops
 
 HALF = 3.9  # demi-largeur entre façades
 END = 113.0  # façade qui ferme la rue
@@ -27,6 +28,7 @@ def frame(y, u=0.0):
 TILES = dict(
     tile_white=1.2, tile_brown=2.4, tile_grey=1.6, mosaic=1.0, brick=1.6, concrete=3.0, concrete_dark=3.0,
     plaster=2.6, corrugated=1.4, wood=1.6, shutter=1.1, pavement=2.4, alu=1.0, metal_dark=1.0, white=1.0,
+    parquet=1.5, terrazzo=1.6, oak=1.1, walnut=1.1,
 )
 
 # Cellules de l'atlas des enseignes (u0, v0), (u1, v1), origine en bas à gauche.
@@ -49,12 +51,14 @@ COOL = [1, 4, 6, 8, 13]
 DARK = [9, 10, 14, 15, 11, 9, 10]
 
 
-class Street:
+class Street(Shops):
     def __init__(self, props):
         self.s = Scene(TILES)
         self.r = random.Random(20)
         self.props = props
         self.panels = {}
+        self.q = random.Random(7)  # tirages propres aux boutiques : la rue ne bouge pas quand on les retouche
+        self.panes = []  # vitres, tracées par le site avec leurs reflets
 
     # --- éléments de façade ------------------------------------------------
     def prop(self, name, M):
@@ -144,17 +148,16 @@ class Street:
             s.box("plaster" if kind == "solid" else "metal_dark", M, (x, -d + 0.05, z + (0 if kind == "solid" else 0.98)), (x + 0.05, 0, z + 1.04))
 
     # --- rez-de-chaussée -----------------------------------------------------
-    def room(self, M, x0, x1, h, depth, wall, floor, light, tubes=3, back=None):
-        """Intérieur peu profond, vu à travers la vitrine."""
+    def room(self, M, x0, x1, h, depth, wall, floor):
+        """Hall d'entrée peu profond."""
         q, y0, f = self.s.quad, 0.12, 0.062  # au ras du sol fini, pour ne pas cuire de sommets enterrés
         q(floor, M, (x0, y0, 0.06), (x1, y0, 0.06), (x1, depth, 0.06), (x0, depth, 0.06))
         q("white", M, (x0, depth, h), (x1, depth, h), (x1, y0, h), (x0, y0, h))
         q(wall, M, (x0, y0, f), (x0, depth, f), (x0, depth, h), (x0, y0, h))
         q(wall, M, (x1, depth, f), (x1, y0, f), (x1, y0, h), (x1, depth, h))
-        q(back or wall, M, (x0, depth, f), (x1, depth, f), (x1, depth, h), (x0, depth, h))
-        for i in range(tubes):
-            x = x0 + (x1 - x0) * (i + 0.5) / tubes
-            self.s.box(light, M, (x - 0.09, 0.5, h - 0.06), (x + 0.09, depth - 0.3, h - 0.01), skip="Z", div=9)
+        q(wall, M, (x0, depth, f), (x1, depth, f), (x1, depth, h), (x0, depth, h))
+        x = (x0 + x1) / 2
+        self.s.box("tube", M, (x - 0.09, 0.5, h - 0.06), (x + 0.09, depth - 0.3, h - 0.01), skip="Z", div=9)
 
     def glazing(self, M, x0, x1, z0, z1, n, mat="alu", y=0.05):
         f = 0.05
@@ -163,7 +166,7 @@ class Street:
             self.s.box(mat, M, (x - f / 2, y - 0.04, z0), (x + f / 2, y + 0.04, z1))
         for z in (z0, z1 - f):
             self.s.box(mat, M, (x0, y - 0.04, z), (x1, y + 0.04, z + f))
-        self.s.quad("glass", M, (x0, y, z0), (x1, y, z0), (x1, y, z1), (x0, y, z1), div=9)
+        self.panes.append(dict(M=M @ T((x0 + x1) / 2, y, z0), w=x1 - x0, h=z1 - z0))
 
     def fascia(self, M, w, z, i, h=0.95, y=-0.24):
         fw = min(w - 0.5, h * 3.92)
@@ -182,33 +185,28 @@ class Street:
             px = self.r.uniform(-x, x - 0.6)
             self.s.quad("misc", M, (px, 0.125, 1.1), (px + 0.45, 0.125, 1.1), (px + 0.45, 0.125, 1.72), (px, 0.125, 1.72), uv=cell(i), div=9)
 
-    def g_shop(self, M, w, h, sign, warm=False):
-        x = w / 2 - 0.25
+    def g_shop(self, M, w, h, sign):
+        """Vitrine sur toute la largeur, porte dans la dernière travée ; l'intérieur suit l'enseigne."""
+        x, s = w / 2 - 0.25, self.s
         self.facade(self.wall, M, -w / 2, w / 2, 0, h, [(-x, 0.12, x, 2.55)], 0.12)
-        d = 2.7
-        self.room(M, -x, x, 2.6, d, "white", "mosaic", "tube_warm" if warm else "tube")
-        s = self.s
-        for z in range(4):
-            s.box("white", M, (-x + 0.05, d - 0.45, 0.35 + z * 0.52), (x - 0.05, d - 0.02, 0.38 + z * 0.52), skip="Y")
-        v = self.r.random()
-        s.quad("shelf", M, (-x + 0.05, d - 0.3, 0.38), (x - 0.05, d - 0.3, 0.38), (x - 0.05, d - 0.3, 2.4), (-x + 0.05, d - 0.3, 2.4), uv=((v, 0), (v + (2 * x) / 4.2, 1)))
-        for k in (-0.5, 0.45):  # gondoles
-            a = k * x
-            s.box("shelf", M, (a - 0.6, 1.0, 0.06), (a + 0.6, 1.45, 1.25), uvs={"y": ((v + k, 0.25), (v + k + 0.3, 0.75))}, skip="z")
-        self.glazing(M, -x, x, 0.12, 2.55, 4)
+        self.r.random()
+        mat = "alu" if sign in (4, 6, 12, 17) else "metal_dark"
+        self.glazing(M, -x, x, 0.12, 2.55, 4, mat)
+        a = x / 2  # la porte occupe la dernière travée
+        self.door(M, a, x, 2.55, mat)
+        self.sticker(M, OPEN, a + 0.62, 1.55, 0.4, 0.4)
+        self.sticker(M, HOURS, a - 0.35, 0.5, 0.34, 0.34)
+        getattr(self, "t_" + THEME[sign])(M, x, 3.3, 2.6, (a + x) / 2)
         self.fascia(M, w, 2.72, sign, 0.86)
-        for k in range(2):
-            px = self.r.uniform(-x, x - 0.7)
-            s.quad("misc", M, (px, 0.04, 0.4), (px + 0.5, 0.04, 0.4), (px + 0.5, 0.04, 1.1), (px, 0.04, 1.1), uv=cell(self.r.choice([6, 8, 9, 10])), div=9)
+        for k in range(2):  # petites affiches collées à l'intérieur de la porte
+            self.r.uniform(-x, x - 0.7)
+            s.quad("misc", M, (x - 0.55, 0.045, 0.45 + 0.32 * k), (x - 0.34, 0.045, 0.45 + 0.32 * k), (x - 0.34, 0.045, 0.74 + 0.32 * k), (x - 0.55, 0.045, 0.74 + 0.32 * k), uv=cell(self.r.choice([6, 8, 9, 10])), div=9)
 
     def g_izakaya(self, M, w, h, sign, cloth=0):
         s, x = self.s, w / 2 - 0.2
         self.facade("wood", M, -w / 2, w / 2, 0, h, [(-x, 0.55, x - 1.5, 2.2), (x - 1.35, 0.04, x, 2.2)], 0.12)
-        self.room(M, -x, x, 2.5, 2.4, "wood", "wood", "tube_warm", 2)
-        s.box("wood", M, (-x, 1.1, 0.06), (x - 1.5, 1.55, 1.05))
-        s.quad("shelf", M, (-x, 2.35, 1.3), (x - 1.4, 2.35, 1.3), (x - 1.4, 2.35, 2.1), (-x, 2.35, 2.1), uv=((0.1, 0), (0.9, 0.5)))
-        for i in range(3):
-            self.prop("stool", M @ T(-x + 0.6 + i * 0.95, 0.75, 0.06))
+        self.t_izakaya(M, x, 3.1, 2.5, x - 0.67)
+        self.panes.append(dict(M=M @ T(-0.75, 0.07, 0.55), w=2 * x - 1.5, h=1.65))
         n = int((2 * x - 1.5) / 0.16)
         for i in range(n + 1):  # claustra
             a = -x + (2 * x - 1.5) * i / n
@@ -229,7 +227,7 @@ class Street:
         s = self.s
         self.facade(self.wall, M, -w / 2, w / 2, 0, h, [(-w / 2 + 0.5, 0.0, -w / 2 + 2.1, 2.45), (-w / 2 + 2.7, 1.0, w / 2 - 0.5, 2.3)], 0.25)
         a, b = -w / 2 + 0.5, -w / 2 + 2.1
-        self.room(M, a, b, 2.45, 3.0, "tile_white", "pavement", "tube", 1)
+        self.room(M, a, b, 2.45, 3.0, "tile_white", "pavement")
         for i in range(6):
             s.box("concrete", M, (a, 1.0 + i * 0.28, 0.06), (b, 3.0, 0.24 + i * 0.18), skip="Yz")
         s.box("alu", M, (b + 0.12, -0.12, 1.15), (b + 0.52, 0, 1.85))  # boîtes aux lettres
@@ -243,14 +241,10 @@ class Street:
         """Boutique d'un projet : bandeau, vitrine et écran, tous dessinés par le site."""
         s, x = self.s, w / 2 - 0.3
         self.facade("metal_dark", M, -w / 2, w / 2, 0, h, [(-x, 0.25, x, 2.6)], 0.12)
-        self.room(M, -x, x, 2.65, 2.6, "plaster", "wood", "tube_warm", 3)
+        getattr(self, "t_" + key)(M, x, 3.4, 2.65, 0)
         self.glazing(M, -x, x, 0.25, 2.6, 3, "metal_dark")
         self.panel(f"{key}:fascia", M @ T(0, -0.26, 2.72), w - 0.9, 0.98, d=0.26)
-        self.panel(f"{key}:screen", M @ T(0, 0.85, 0.72), 2.75, 1.55, d=0.08)
-        for a in (-0.9, 0.9):
-            s.box("metal_dark", M, (a - 0.03, 0.87, 0.06), (a + 0.03, 0.91, 0.75))
-        self.prop("plant", M @ T(-x + 0.5, 0.8, 0.06) @ S(2.6))
-        self.prop("plant", M @ T(x - 0.5, 0.8, 0.06) @ S(2.2))
+        self.panel(f"{key}:screen", M @ T(0, 0.9, 0.735), 2.2, 1.24, d=0.06)
 
     # --- immeubles -------------------------------------------------------------
     def building(self, M, w, floors, style, wall, ground, depth=9.0, **kw):
@@ -449,16 +443,16 @@ class Street:
             (6.4, 3, "flat", "concrete", ("shop", 3), {}),
         ]
         R = [
-            (5.6, 4, "balcony", "plaster", ("shop", 2, True), dict(blades=[(-2.4, 3.9, 1, 3.4)])),
+            (5.6, 4, "balcony", "plaster", ("shop", 2), dict(blades=[(-2.4, 3.9, 1, 3.4)])),
             (6.6, 3, "flat", "tile_brown", ("izakaya", 0, 1), dict(blades=[(2.9, 3.9, 4, 3.6), (2.9, 7.7, 2, 3.0)])),
             (5.4, 2, "house", "corrugated", ("shutter", 11), {}),
-            (6.6, 5, "ribbon", "tile_grey", ("shop", 7, True), dict(blades=[(2.9, 4.0, 7, 3.4), (2.9, 7.8, 8, 3.2)])),
+            (6.6, 5, "ribbon", "tile_grey", ("shop", 7), dict(blades=[(2.9, 4.0, 7, 3.4), (2.9, 7.8, 8, 3.2)])),
             (5.4, 3, "flat", "tile_white", ("izakaya", 1, 3), dict(blades=[(2.3, 3.9, 0, 3.6)])),
             (7.0, 4, "balcony", "mosaic", ("project", "onbo"), dict(rail="solid", blades=[(-3.0, 4.2, 9, 3.4)])),
             (5.6, 1, "house", "wood", ("shutter", 8), {}),
-            (6.4, 4, "flat", "concrete", ("shop", 0, True), dict(blades=[(2.8, 3.9, 4, 3.6), (2.8, 7.8, 6, 3.4)])),
+            (6.4, 4, "flat", "concrete", ("shop", 3), dict(blades=[(2.8, 3.9, 4, 3.6), (2.8, 7.8, 6, 3.4)])),
             (6.0, 3, "balcony", "tile_grey", ("entry", 12), dict(blades=[(2.6, 4.0, 3, 3.2)])),
-            (7.2, 3, "ribbon", "brick", ("shop", 2, True), dict(blades=[(3.2, 4.0, 1, 3.4)])),
+            (7.2, 3, "ribbon", "brick", ("shop", 2), dict(blades=[(3.2, 4.0, 1, 3.4)])),
             (5.2, 1, "house", "plaster", ("izakaya", 10, 0), {}),
             (6.6, 5, "flat", "tile_white", ("shutter", 14), dict(blades=[(2.9, 3.9, 2, 3.6), (2.9, 7.8, 0, 3.6)])),
             (6.2, 3, "balcony", "tile_brown", ("shop", 4), dict(blades=[(2.7, 3.9, 8, 3.2)])),
@@ -479,9 +473,11 @@ class Street:
                 if ground[0] == "project":
                     gap = want[ground[1]] - w / 2 - y
                     if gap > 2.4:  # comble l'espace restant avant la boutique
-                        G = frame(y + gap / 2, side * HALF) @ RZ(-side * math.pi / 2)
-                        fill = ("izakaya", 10, 0) if gap > 4.4 else ("shutter", None)
-                        self.building(G, gap - 0.15, 2, "flat", "plaster", fill, depth=9.0)
+                        fills = [("izakaya", 10, 0), ("shop", 8 if side < 0 else 15)] if gap > 9 else [("izakaya", 10, 0) if gap > 4.4 else ("shutter", None)]
+                        g = gap / len(fills)
+                        for i, fill in enumerate(fills):
+                            G = frame(y + g * (i + 0.5), side * HALF) @ RZ(-side * math.pi / 2)
+                            self.building(G, g - 0.15, 2 + i, "flat", ("plaster", "tile_grey")[i], fill)
                     y = max(y, want[ground[1]] - w / 2)
                 M = frame(y + w / 2, side * HALF) @ RZ(-side * math.pi / 2)
                 self.building(M, w, floors, style, wall, ground, **kw)
@@ -492,16 +488,9 @@ class Street:
         self.wall = "tile_white"
         x = 3.6
         self.facade("wood", E, -7, 7, 0, 3.75, [(-x, 0.1, x, 2.7)], 0.12)
-        self.room(E, -x, x, 2.75, 3.4, "plaster", "wood", "tube_warm", 4)
-        s.box("wood", E, (-2.4, 1.9, 0.06), (1.0, 2.5, 1.05))
-        for i in range(3):
-            self.prop("stool", E @ T(-1.9 + i * 1.1, 1.4, 0.06))
-            self.prop("plant", E @ T(1.9 + i * 0.6, 0.6, 0.06) @ S(2 + 0.4 * i))
-        for z in (1.25, 1.75, 2.25):  # étagères du bar
-            s.box("wood", E, (-2.6, 3.1, z), (1.4, 3.38, z + 0.035))
-            s.quad("shelf", E, (-2.6, 3.2, z + 0.035), (1.4, 3.2, z + 0.035), (1.4, 3.2, z + 0.42), (-2.6, 3.2, z + 0.42), uv=((0.1, 0.25), (0.95, 0.5)))
+        self.t_contact(E, x, 3.4, 2.75, 0)
         for i in range(5):
-            self.lantern(E @ T(-3.0 + i * 1.5, 1.2, 2.0) @ S(0.85), 5 if i % 2 else 4)
+            self.lantern(E @ T(-3.0 + i * 1.5, 0.45, 2.05) @ S(0.85), 5 if i % 2 else 4)
         self.glazing(E, -x, x, 0.1, 2.7, 5, "wood")
         self.panel("contact:fascia", E @ T(0, -0.28, 2.82), 6.6, 1.1, d=0.28)
         for f in range(4):

@@ -7,6 +7,7 @@ import { Suspense, useEffect, useLayoutEffect, useMemo, useState } from "react";
 import * as THREE from "three";
 import { computeStops, curveSlope, curveX, panels, smooth } from "@/lib/street";
 import { CHAPTERS, world } from "@/lib/world";
+import Glass from "./Glass";
 import Ground from "./Ground";
 import { DETAIL_LAYER, prepareStreet } from "./materials";
 import { linkFor, panelTexture, type Fonts } from "./panels";
@@ -181,7 +182,7 @@ function CameraRig() {
   return null;
 }
 
-function Street({ url, reflection }: { url: string; reflection: number }) {
+function Street({ url, shops, reflection }: { url: string; shops: string; reflection: number }) {
   const gltf = useGLTF(url, false, true);
   const { gl } = useThree();
   const ground = useMemo(() => {
@@ -196,8 +197,22 @@ function Street({ url, reflection }: { url: string; reflection: number }) {
     <>
       <primitive object={gltf.scene} />
       {ground && <Ground source={ground} scale={reflection} />}
+      <Suspense fallback={null}>
+        <Shops url={shops} />
+      </Suspense>
+      <Suspense fallback={null}>
+        <Glass />
+      </Suspense>
     </>
   );
+}
+
+/** Garni des boutiques : chargé une fois la rue en place, pour ne pas retarder la première image. */
+function Shops({ url }: { url: string }) {
+  const gltf = useGLTF(url, false, true);
+  const { gl } = useThree();
+  useMemo(() => prepareStreet(gltf.scene, Math.min(8, gl.capabilities.getMaxAnisotropy())), [gltf, gl]);
+  return <primitive object={gltf.scene} />;
 }
 
 /** Signale la première image réellement affichée. */
@@ -231,7 +246,7 @@ export default function World({ lite, fonts, onReady }: { lite: boolean; fonts: 
       <Suspense fallback={null}>
         <Surroundings />
         <Panels fonts={fonts} scale={lite ? 0.75 : 1} />
-        <Street url={lite ? "/world/street-lite.glb" : "/world/street.glb"} reflection={lite ? 0.35 : 0.5} />
+        <Street url={lite ? "/world/street-lite.glb" : "/world/street.glb"} shops={lite ? "/world/shops-lite.glb" : "/world/shops.glb"} reflection={lite ? 0.35 : 0.5} />
         <Ready onReady={onReady} />
         <PerformanceMonitor
           flipflops={2}

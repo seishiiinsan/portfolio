@@ -239,29 +239,6 @@ def vending():
     emis.save(OUT / "vending_e.png")
 
 
-def shelf():
-    r = random.Random(9)
-    im = Image.new("RGB", (1024, 512), "#d9dcdc")
-    d = ImageDraw.Draw(im)
-    for row in range(4):
-        y = row * 128
-        x = 4
-        while x < 1016:
-            w, h = r.randint(18, 52), r.randint(66, 104)
-            c = r.choice(DRINKS + ["#f0d9b0", "#e9a5b4", "#87b86a"])
-            for _ in range(r.randint(1, 4)):
-                if x + w > 1020:
-                    break
-                d.rectangle((x, y + 112 - h, x + w - 2, y + 112), fill=c)
-                d.rectangle((x + 4, y + 112 - h * 0.7, x + w - 6, y + 112 - h * 0.35), fill="#f6f3ea")
-                x += w
-            x += r.randint(0, 8)
-        d.rectangle((0, y + 112, 1024, y + 126), fill="#f4f4f0")
-        for i in range(0, 1024, 46):
-            d.rectangle((i, y + 114, i + 26, y + 124), fill=r.choice(["#ffd83c", "#ffffff", "#e23b32"]))
-    im.save(OUT / "shelf.png")
-
-
 # --- Affiches, tissus, lanternes -------------------------------------------
 def misc():
     S = Image.new("RGB", (1024, 1024), "#888")
@@ -373,11 +350,96 @@ def tower():
     im.save(OUT / "tower.png")
 
 
+# --- Boutiques -------------------------------------------------------------
+def books():
+    """64 dos de livres par rangée, 4 rangées ; la dernière bande est la tranche des pages."""
+    r = random.Random(77)
+    im = Image.new("RGB", (2048, 1024), "#e9e0cb")
+    d = ImageDraw.Draw(im)
+    titles = ["日本の庭", "旅の記録", "町の灯り", "珈琲と本", "夜の散歩", "海と風", "写真史", "料理帖", "星の地図", "建築入門", "詩集", "物語"]
+    tones = ["#7b1f1a", "#1f3a5c", "#e8dfc8", "#2f4a37", "#c98a2b", "#262424", "#8a6a4a", "#d9d2c4", "#4b2e4f", "#b5492d", "#6d7f8c", "#efe9dc"]
+    for row in range(4):
+        for i in range(64):
+            x, y = i * 32, row * 240
+            c = r.choice(tones)
+            ink = "#2a211b" if c in ("#e8dfc8", "#d9d2c4", "#efe9dc", "#c98a2b") else "#efe2c4"
+            d.rectangle((x, y, x + 31, y + 239), fill=c)
+            for k in r.sample([14, 22, 196, 206, 216], 2):
+                d.rectangle((x, y + k, x + 31, y + k + 2), fill=ink)
+            t = r.choice(titles)
+            for j, ch in enumerate(t):
+                centered(d, (x + 6, y + 38 + j * 25, 20, 22), ch, r.choice([SERIF, SANS]), ink)
+            d.rectangle((x, y, x + 2, y + 239), fill=tuple(int(int(c[n : n + 2], 16) * 0.6) for n in (1, 3, 5)))
+    for x in range(0, 2048, 3):
+        d.line((x, 962, x, 1023), fill=r.choice(["#d8cdb4", "#e4dac4", "#cfc3a8"]))
+    im.save(OUT / "books.png")
+
+
+def paper():
+    """Menus sur bandes de papier, étiquettes de prix, façade de machine à laver, étoffes."""
+    r = random.Random(5)
+    im = Image.new("RGB", (1024, 1024), "#e7dcc0")
+    d = ImageDraw.Draw(im)
+    menu = ["醤油ラーメン", "味噌ラーメン", "焼き餃子", "日替わり定食", "唐揚げ", "冷奴", "枝豆", "生ビール", "おでん", "焼き魚", "天ぷら", "親子丼", "うどん", "チャーハン", "お茶漬け", "玉子焼き"]
+    for i, t in enumerate(menu):  # rangée 1 : bandes verticales 64 x 384
+        x = i * 64
+        d.rectangle((x, 0, x + 60, 384), fill=r.choice(["#f3ead2", "#f0e3c4", "#f6efdd"]))
+        step = 270 / len(t)
+        for j, ch in enumerate(t):
+            centered(d, (x + 8, 14 + j * step, 44, min(44, step - 2)), "｜" if ch == "ー" else ch, BRUSH, "#231712")
+        centered(d, (x + 6, 300, 48, 60), f"{r.choice([380, 450, 580, 680, 750, 880])}", SERIF, "#a8180f")
+    for i in range(16):  # rangée 2 : étiquettes 64 x 64
+        d.rectangle((i * 64 + 2, 386, i * 64 + 61, 446), fill="#fffdf4", outline="#c8221a", width=3)
+        centered(d, (i * 64 + 8, 398, 48, 34), f"{r.choice([98, 120, 158, 198, 248, 320])}円", SANS, "#c8221a")
+    # machine à laver : bandeau de commande 512 x 96
+    d.rectangle((0, 450, 512, 546), fill="#dfe4e8")
+    d.rectangle((24, 470, 170, 526), fill="#0d2230")
+    centered(d, (36, 478, 120, 40), "0:34", SANS, "#6ff0ff")
+    for i in range(5):
+        d.ellipse((210 + i * 56, 478, 250 + i * 56, 518), fill=["#e24b3a", "#f2b632", "#3a8ee2", "#5bb865", "#f4f6f8"][i], outline="#8b949c", width=2)
+    # étoffes pliées 8 x 128
+    for i, c in enumerate(["#e9e6df", "#90a9c4", "#c9746a", "#5b6f5a", "#ddc48e", "#3c4660", "#b8a9c9", "#f4f3ef"]):
+        d.rectangle((i * 128, 550, i * 128 + 128, 678), fill=c)
+        for y in range(550, 678, 5):
+            d.line((i * 128, y, i * 128 + 128, y), fill=tuple(int(int(c[n : n + 2], 16) * r.uniform(0.86, 1.0)) for n in (1, 3, 5)))
+    # affiches 256 x 340
+    for i, (a, b, t, s2) in enumerate((("#e4572e", "#f7e7ce", "夏祭り", "八月十五日"), ("#17435c", "#f4c95d", "港町", "写真展"), ("#f1ede2", "#28536b", "珈琲", "自家焙煎"), ("#2b4a3a", "#f3e9d2", "花市", "毎週土曜"))):
+        x = i * 256
+        d.rectangle((x, 682, x + 254, 1022), fill=a)
+        d.ellipse((x + 50, 730, x + 204, 884), fill=b)
+        centered(d, (x + 20, 900, 214, 70), t, DELA, b)
+        centered(d, (x + 60, 980, 134, 26), s2, SANS, b)
+    im.save(OUT / "paper.png")
+
+
+VINYL = ["写真館", "喫茶", "ベーカリー", "古書", "生花", "コインランドリー", "青果", "自転車"]
+
+
+def vinyl():
+    """Lettrages adhésifs collés sur les vitres (blanc sur transparent)."""
+    im = Image.new("RGBA", (1024, 1024), (255, 250, 238, 0))
+    d = ImageDraw.Draw(im)
+    w = (255, 250, 238, 255)
+    for i, t in enumerate(VINYL):  # 512 x 128
+        centered(d, (i % 2 * 512 + 16, i // 2 * 128 + 14, 480, 96), t, MARU if i % 2 else DELA, w)
+    d.ellipse((20, 540, 236, 756), outline=w, width=8)  # ouvert
+    centered(d, (52, 600, 152, 64), "営業中", SANS, w)
+    centered(d, (72, 676, 112, 34), "OPEN", SANS, w)
+    d.rectangle((280, 540, 500, 760), outline=w, width=4)  # horaires
+    for j, t in enumerate(["営業時間", "平日 10:00-20:00", "土日 11:00-19:00", "定休日 水曜"]):
+        centered(d, (296, 556 + j * 50, 188, 40), t, SANS, w)
+    for k in range(8):  # bande de sécurité
+        d.rectangle((k * 128 + 20, 800, k * 128 + 108, 816), fill=w)
+    im.save(OUT / "vinyl.png")
+
+
 if __name__ == "__main__":
+    books()
+    paper()
+    vinyl()
     tower()
     signs()
     windows()
     vending()
-    shelf()
     misc()
     ground()

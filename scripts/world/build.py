@@ -5,22 +5,27 @@ Usage : python build.py <dossier de travail> [--samples N] [--preview y ...]
 import argparse
 import json
 import math
-import struct
+import re
 import sys
 import time
 from pathlib import Path
 
 import bpy
+import bmesh  # noqa: E402  (fourni par bpy)
 import numpy as np
 from mathutils import Matrix
 
 sys.path.insert(0, str(Path(__file__).parent))
 import street as st  # noqa: E402
+from shops_models import MODELS as SHOP_MODELS  # noqa: E402
 
 ap = argparse.ArgumentParser()
 ap.add_argument("work", type=Path)
 ap.add_argument("--samples", type=int, default=96)
 ap.add_argument("--preview", type=float, nargs="*")
+ap.add_argument("--reflections", action="store_true", help="refait seulement les reflets des vitres")
+ap.add_argument("--only", nargs="*", help="recuit seulement ces matériaux, garde le reste de la cuisson précédente")
+ap.add_argument("--front", type=int, nargs="*", help="aperçu de face des vitrines de ces numéros")
 args = ap.parse_args()
 PH, TEX = args.work / "ph", args.work / "tex"
 OUT = args.work / "out"
@@ -37,23 +42,29 @@ PBR = dict(
     corrugated=("corrugated_iron_02", (0.9, 1, 1)), wood=("wood_shutter", (0.6, 0.52, 0.48)),
     shutter=("painted_metal_shutter", (0.9, 0.92, 0.92)), pavement=("concrete_pavement", (0.8, 0.8, 0.82)),
     ground=("asphalt_02", (1, 1, 1)),
+    parquet=("herringbone_parquet", (0.95, 0.85, 0.75)), terrazzo=("terrazzo_tiles", (0.75, 0.82, 0.92)),
+    oak=("oak_veneer_01", (1, 0.95, 0.88)), walnut=("oak_veneer_01", (0.4, 0.27, 0.19)),
 )
 # nom : couleur, rugosité, métal
 PLAIN = dict(
     alu=((0.42, 0.43, 0.45), 0.42, 0.6), metal_dark=((0.045, 0.047, 0.052), 0.45, 0.4), white=((0.72, 0.73, 0.72), 0.5, 0),
     pipe=((0.5, 0.49, 0.46), 0.5, 0), cable=((0.012, 0.012, 0.014), 0.6, 0), rubber=((0.015, 0.015, 0.016), 0.7, 0),
     bike=((0.05, 0.12, 0.2), 0.3, 0.2), cone=((0.85, 0.16, 0.03), 0.45, 0), arch=((0.42, 0.03, 0.03), 0.35, 0.1),
-    chrome=((0.95, 0.95, 0.95), 0.03, 1), glass=((0.02, 0.025, 0.03), 0.04, 0),
+    chrome=((0.95, 0.95, 0.95), 0.03, 1), wall_cream=((0.74, 0.68, 0.58), 0.9, 0),
+    wall_green=((0.13, 0.21, 0.165), 0.85, 0), wall_red=((0.42, 0.07, 0.05), 0.85, 0), wall_blue=((0.07, 0.14, 0.3), 0.85, 0), backdrop=((0.62, 0.6, 0.56), 0.8, 0),
+    soil=((0.05, 0.035, 0.025), 0.95, 0), terracotta=((0.46, 0.2, 0.11), 0.8, 0),
 )
-IMAGED = dict(misc="misc.png", vending="vending.png", shelf="shelf.png")
+IMAGED = dict(misc="misc.png", vending="vending.png", books="books.png", paper="paper.png", vinyl="vinyl.png")
+# Matériaux du second fichier, chargé après la rue : le garni des boutiques.
+SHOP = {"scan", "scan_leaf", "books", "paper", "vinyl", "soil", "terracotta", "backdrop"}
 # nom : (image ou None, couleur, intensité)
 EMIT = dict(
     sign=("signs.png", (1, 1, 1), 5.0), window=("windows.png", (1, 1, 1), 1.7), lantern=("misc.png", (1, 0.62, 0.4), 7.0),
     vending=("vending_e.png", (0.9, 0.96, 1), 3.2), tube=(None, (0.9, 0.96, 1), 13.0), tube_warm=(None, (1, 0.66, 0.34), 12.0),
     lamp=(None, (1, 0.86, 0.66), 110.0), tower=("tower.png", (1, 1, 1), 0.7), neon_pink=(None, (1, 0.16, 0.36), 16.0),
-    beacon=(None, (1, 0.05, 0.03), 8.0),
+    beacon=(None, (1, 0.05, 0.03), 8.0), bulb=(None, (1, 0.7, 0.4), 110.0), spot=(None, (1, 0.85, 0.66), 260.0),
 )
-UNLIT = {"sign", "window", "tube", "tube_warm", "lamp", "tower", "neon_pink", "beacon", "lantern"}
+UNLIT = {"sign", "window", "tube", "tube_warm", "lamp", "tower", "neon_pink", "beacon", "lantern", "bulb", "spot"}
 # Lumière moyenne émise par chaque panneau dessiné côté site.
 PANEL_LIGHT = {
     "hero": (1, 0.42, 0.3, 4.0), "sivat": (0.95, 0.2, 0.13, 3.4), "sivat:fascia": (0.95, 0.2, 0.13, 3.6), "sivat:screen": (1, 0.7, 0.6, 2.0),
@@ -80,26 +91,46 @@ bpy.ops.preferences.addon_enable(module="cycles")
 bpy.ops.preferences.addon_enable(module="io_scene_gltf2")
 
 
-def load_prop(name, tris, only):
-    """Charge un modèle, l'allège et renvoie ses coins de triangles posés au sol, centrés."""
-    path = PH / name / f"{name}.gltf"
+SCAN = json.loads((TEX / "scan.json").read_text())  # place de chaque matière dans l'atlas
+
+
+def weld(o):
+    """Recoud un scan : sans cela, chaque couture d'UV s'ouvre à la simplification et double les sommets."""
+    me, bm = o.data, bmesh.new()
+    bm.from_mesh(me)
+    bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=max(o.dimensions) * 2e-4 / max(o.scale))
+    bm.to_mesh(me)
+    bm.free()
+    if "custom_normal" in me.attributes:
+        me.attributes.remove(me.attributes["custom_normal"])
+    me.polygons.foreach_set("use_smooth", np.ones(len(me.polygons), bool))
+    me.set_sharp_from_angle(angle=math.radians(48))
+
+
+def load_prop(name, tris, only, atlas=False):
+    """Charge un modèle, l'allège et renvoie ses coins de triangles posés au sol, centrés, par matériau."""
     before = set(bpy.data.objects)
-    bpy.ops.import_scene.gltf(filepath=str(path))
+    bpy.ops.import_scene.gltf(filepath=str(PH / name / f"{name}.gltf"))
     objs = [o for o in bpy.data.objects if o not in before and o.type == "MESH"]
     if only:
-        objs = [o for o in objs if o.name in only]
-    total = sum(len(o.data.loop_triangles) or len(o.data.polygons) for o in objs)
-    out = []
-    dg = None
+        objs = [o for o in objs if any(k in o.name for k in only)]
+    for o in objs:
+        if atlas:
+            weld(o)
+        o.data.calc_loop_triangles()
+    total = sum(len(o.data.loop_triangles) for o in objs)
     for o in objs:
         m = o.modifiers.new("d", "DECIMATE")
         m.ratio = min(1, tris / total)
         t = o.modifiers.new("t", "TRIANGULATE")
         t.keep_custom_normals = True
     dg = bpy.context.evaluated_depsgraph_get()
+    out = []
     for o in objs:
         me = o.evaluated_get(dg).to_mesh()
         n = len(me.loops)
+        if not n:  # entièrement simplifié
+            continue
         vi = np.empty(n, np.int32)
         me.loops.foreach_get("vertex_index", vi)
         co = np.empty(len(me.vertices) * 3)
@@ -107,22 +138,39 @@ def load_prop(name, tris, only):
         no = np.array([c.vector[:] for c in me.corner_normals])
         uv = np.empty(n * 2)
         me.uv_layers[0].data.foreach_get("uv", uv)
+        uv = uv.reshape(-1, 2)
         W = np.array(o.matrix_world)
         pos = co.reshape(-1, 3)[vi] @ W[:3, :3].T + W[:3, 3]
-        out.append((pos, no @ W[:3, :3].T, uv.reshape(-1, 2)))
-    lo = np.min([p.min(0) for p, _, _ in out], 0)
-    hi = np.max([p.max(0) for p, _, _ in out], 0)
+        no = no @ np.linalg.inv(W[:3, :3])
+        if not atlas:
+            out.append((f"prop:{name}", pos, no, uv))
+            continue
+        mi = np.empty(n // 3, np.int32)
+        me.polygons.foreach_get("material_index", mi)
+        for i, slot in enumerate(o.material_slots):
+            mat = slot.material.name  # Blender suffixe les homonymes (.001)
+            c = SCAN.get(f"{name}/{mat}") or SCAN.get(f"{name}/{re.sub(r'[.][0-9]{3}$', '', mat)}")
+            k = np.repeat(mi == i, 3)
+            if not c or not k.any():  # verre des cadres et des lampes : laissé de côté
+                continue
+            t = uv[k].reshape(-1, 3, 2)
+            t = np.clip(t - np.floor(t.mean(1, keepdims=True)), 0, 1).reshape(-1, 2) * 0.992 + 0.004
+            t = np.stack([c["x"] + t[:, 0] * c["s"], 1 - c["y"] - (1 - t[:, 1]) * c["s"]], 1)
+            out.append(("scan_leaf" if c["mask"] else "scan", pos[k], no[k], t))
+    lo = np.min([p.min(0) for _, p, _, _ in out], 0)
+    hi = np.max([p.max(0) for _, p, _, _ in out], 0)
     c = np.array([(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, lo[2]])
-    log("prop", name, sum(len(p) // 3 for p, _, _ in out), "tris", np.round(hi - lo, 2))
-    return [(f"prop:{name}", p - c, n, u) for p, n, u in out]
+    log("prop", name, only or "", sum(len(p) // 3 for _, p, _, _ in out), "tris", np.round(hi - lo, 2))
+    return [(m, p - c, n, u) for m, p, n, u in out]
 
 
-props = {k: load_prop(*v) for k, v in PROPS.items()}
+props = {k: load_prop(*v) for k, v in PROPS.items()} | {k: load_prop(*v, atlas=True) for k, v in SHOP_MODELS.items()}
 bpy.ops.wm.read_factory_settings(use_empty=True)
 bpy.ops.preferences.addon_enable(module="cycles")
 
 street = st.Street(props)
 geo = street.build()
+log("triangles", {k: sum(len(p[0]) for p in v) // 3 for k, v in geo.parts.items()})
 log("matériaux", len(geo.parts), "triangles", sum(len(p[0]) for v in geo.parts.values() for p in v) // 3)
 
 
@@ -158,6 +206,8 @@ def material(name):
         dif.inputs[0].default_value = (0.05, 0.05, 0.055, 1)
     elif name in PBR:
         nt.links.new(image(PH / PBR[name][0] / "Diffuse.jpg", PBR[name][1]), dif.inputs[0])
+    elif name.startswith("scan"):
+        nt.links.new(image(TEX / "scan_diffuse.png", (1, 1, 1)), dif.inputs[0])
     elif name.startswith("prop:"):
         nt.links.new(image(prop_images(name[5:])[0], (1, 1, 1)), dif.inputs[0])
     elif name in IMAGED:
@@ -179,6 +229,12 @@ def material(name):
         nt.links.new(sh, add.inputs[0])
         nt.links.new(em.outputs[0], add.inputs[1])
         sh = add.outputs[0]
+    if name in ("scan_leaf", "vinyl"):  # découpe des feuilles et des lettres
+        tr, mx = nt.nodes.new("ShaderNodeBsdfTransparent"), nt.nodes.new("ShaderNodeMixShader")
+        nt.links.new(next(n for n in nt.nodes if n.type == "TEX_IMAGE").outputs[1], mx.inputs[0])
+        nt.links.new(tr.outputs[0], mx.inputs[1])
+        nt.links.new(sh, mx.inputs[2])
+        sh = mx.outputs[0]
     nt.links.new(sh, out.inputs[0])
     return mt
 
@@ -205,12 +261,14 @@ def make_object(name, pos, nor, uv):
 data = {k: geo.merged(k) for k in geo.parts}
 objs = {}
 for k, (p, n, u) in data.items():
-    if k != "glass":
-        objs[k] = make_object(k, p, n, u)
+    objs[k] = make_object(k, p, n, u)
+boards = []  # panneaux sur pied
 for key, p in street.panels.items():
     M, w, h = p["M"], p["w"], p["h"]
     c = np.array([(-w / 2, 0, 0, 1), (w / 2, 0, 0, 1), (w / 2, 0, h, 1), (-w / 2, 0, h, 1)]) @ M.T
-    make_object(key, c[[0, 1, 2, 0, 2, 3], :3], np.repeat([-M[:3, 1]], 6, 0), np.zeros((6, 2)))
+    board = make_object(key, c[[0, 1, 2, 0, 2, 3], :3], np.repeat([-M[:3, 1]], 6, 0), np.zeros((6, 2)))
+    if ":" not in key:
+        boards.append(board)
 
 # --- ciel -----------------------------------------------------------------------
 sc = bpy.context.scene
@@ -254,13 +312,20 @@ def look(y, u=0.0, z=1.6, pan=0.0):
     cam.matrix_world = Matrix(m.tolist())
 
 
-if args.preview:
-    cy.samples = 40
+if args.preview or args.front:
+    cy.samples = 14
     cy.use_denoising = True
     cam.data.sensor_fit = "VERTICAL"
     cam.data.angle = math.radians(52)
-    sc.render.resolution_x, sc.render.resolution_y = 960, 540
-    for y in args.preview:
+    sc.render.resolution_x, sc.render.resolution_y = 640, 360
+    for i in args.front or []:
+        P = street.panes[i]
+        cam.data.angle = math.radians(50)
+        cam.matrix_world = Matrix((P["M"] @ st.T(0.3, -3.6, 1.6 - P["M"][2, 3]) @ st.RZ(0.12) @ st.RX(math.pi / 2 - 0.08)).tolist())
+        sc.render.filepath = str(OUT / f"front_{i}.png")
+        bpy.ops.render.render(write_still=True)
+        log("vitrine", i)
+    for y in args.preview or []:
         look(y)
         sc.render.filepath = str(OUT / f"preview_{y:g}.png")
         bpy.ops.render.render(write_still=True)
@@ -276,8 +341,27 @@ sc.render.resolution_x, sc.render.resolution_y = 512, 256
 cam.matrix_world = Matrix((st.T(st.cx(49), 49, 2.2) @ st.RX(math.pi / 2)).tolist())
 sc.render.image_settings.file_format = "HDR"
 sc.render.filepath = str(OUT / "env.hdr")
-bpy.ops.render.render(write_still=True)
-log("panorama")
+if not args.only:
+    bpy.ops.render.render(write_still=True)
+    log("panorama")
+
+# --- reflets des vitres : ce que chaque devanture voit en face d'elle ----------------
+PROBE = dict(w=512, h=288, lat0=-40, lat1=60, off=1.5, z=1.7)
+cy.samples = 24
+sc.render.resolution_x, sc.render.resolution_y = PROBE["w"], PROBE["h"]
+cam.data.latitude_min, cam.data.latitude_max = math.radians(PROBE["lat0"]), math.radians(PROBE["lat1"])
+cam.data.longitude_min, cam.data.longitude_max = -math.pi / 2, math.pi / 2
+for b in boards:  # trop près des sondes : ils rempliraient toute la vitre
+    b.hide_render = True
+for i, P in enumerate(() if args.only else street.panes):
+    cam.matrix_world = Matrix((P["M"] @ st.T(0, -PROBE["off"], PROBE["z"] - P["M"][2, 3]) @ st.RZ(math.pi) @ st.RX(math.pi / 2)).tolist())
+    sc.render.filepath = str(OUT / f"probe_{i}.hdr")
+    bpy.ops.render.render(write_still=True)
+for b in boards:
+    b.hide_render = False
+log("reflets", len(street.panes))
+if args.reflections:
+    sys.exit()
 
 # --- cuisson ------------------------------------------------------------------------
 cy.use_denoising = False
@@ -295,12 +379,18 @@ def select(o):
 
 
 light = {}
+if args.only:
+    old = np.load(OUT / "street.npz")
+    light = {k: old[f"{k}|c"] for k in data if k not in args.only and f"{k}|c" in old.files}
 for k, o in objs.items():
+    if k in light:
+        continue
     if k in UNLIT or k == "ground" or k == "chrome":
         continue
     a = o.data.color_attributes.new("bake", "FLOAT_COLOR", "CORNER")
     o.data.color_attributes.active_color = a
     select(o)
+    cy.samples = args.samples // 3 if k.startswith("scan") else args.samples  # sommets très serrés : le bruit se lisse
     bpy.ops.object.bake(type="DIFFUSE", target="VERTEX_COLORS")
     c = np.empty(len(o.data.loops) * 4, np.float32)
     o.data.color_attributes["bake"].data.foreach_get("color", c)
@@ -314,23 +404,27 @@ for k, o in objs.items():
     log("cuit", k, len(light[k]), "moyenne", light[k].mean(0).round(3))
 
 # Sol : carte d'éclairage dédiée, en bande.
-o = objs["ground"]
-img = bpy.data.images.new("ground_light", 192, 3072, float_buffer=True)
-n = o.data.materials[0].node_tree.nodes.new("ShaderNodeTexImage")
-n.image = img
-o.data.materials[0].node_tree.nodes.active = n
-select(o)
-bk.margin = 4
-bpy.ops.object.bake(type="DIFFUSE", target="IMAGE_TEXTURES")
-px = np.empty(192 * 3072 * 4, np.float32)
-img.pixels.foreach_get(px)
-np.save(OUT / "ground_light.npy", px.reshape(3072, 192, 4)[::-1, :, :3])
-log("cuit sol")
+if not args.only:
+    o = objs["ground"]
+    img = bpy.data.images.new("ground_light", 192, 3072, float_buffer=True)
+    cy.samples = args.samples
+    n = o.data.materials[0].node_tree.nodes.new("ShaderNodeTexImage")
+    n.image = img
+    o.data.materials[0].node_tree.nodes.active = n
+    select(o)
+    bk.margin = 4
+    bpy.ops.object.bake(type="DIFFUSE", target="IMAGE_TEXTURES")
+    px = np.empty(192 * 3072 * 4, np.float32)
+    img.pixels.foreach_get(px)
+    np.save(OUT / "ground_light.npy", px.reshape(3072, 192, 4)[::-1, :, :3])
+    log("cuit sol")
 np.savez(OUT / "street.npz", **{f"{k}|{c}": v for k, d in data.items() for c, v in zip("pnu", d)}, **{f"{k}|c": v for k, v in light.items()})
 
 inv = lambda v: [round(float(v[0]), 4), round(float(v[2]), 4), round(float(-v[1]), 4)]  # vers le repère Y-haut du web
 layout = dict(
     panels={k: dict(center=inv(p["M"] @ np.array([0, 0, p["h"] / 2, 1])), right=inv(p["M"][:3, 0]), normal=inv(-p["M"][:3, 1]), w=p["w"], h=p["h"]) for k, p in street.panels.items()},
+    panes=[dict(center=inv(p["M"] @ np.array([0, 0, p["h"] / 2, 1])), right=inv(p["M"][:3, 0]), w=round(p["w"], 3), h=round(p["h"], 3)) for p in street.panes],
+    probe=PROBE, across=2 * st.HALF,
     stops=st.STOPS, end=st.END, skyTurn=SKY_TURN, range=RANGE,
 )
 (OUT / "layout.json").write_text(json.dumps(layout, indent=1))
