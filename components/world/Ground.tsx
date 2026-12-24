@@ -3,6 +3,7 @@ import { useFrame, useLoader, useThree } from "@react-three/fiber";
 import { useEffect, useMemo } from "react";
 import * as THREE from "three";
 import { BAKED_GAIN } from "./materials";
+import { PULSE_GLSL, pulse } from "./pulse";
 
 const vert = /* glsl */ `
 #include <common>
@@ -28,7 +29,23 @@ varying vec2 vUvStreet;
 varying vec3 vWorld;
 varying vec4 vRefl;
 uniform sampler2D tDiffuse, tNormal, tArm, tMask, tLight, tRefl;
-uniform float time;
+uniform float uRain;
+${PULSE_GLSL}
+
+vec2 hash2( vec2 p ) { return fract( sin( vec2( dot( p, vec2( 127.1, 311.7 ) ), dot( p, vec2( 269.5, 183.3 ) ) ) ) * 43758.5453 ); }
+
+/** Ronds laissés par les gouttes : une goutte par case, tirée ailleurs à chaque cycle. */
+vec2 drops( vec2 p, float cell, float speed ) {
+  vec2 q = p / cell, id = floor( q );
+  vec2 h = hash2( id );
+  float t = uTime * speed + h.x * 7.0, k = floor( t );
+  t -= k;
+  vec2 c = 0.3 + 0.4 * hash2( id + k * 1.7 );
+  vec2 d = fract( q ) - c;
+  float r = length( d ) + 1e-4;
+  float ring = r - t * 0.3;
+  return d / r * sin( ring * 70.0 ) * exp( -ring * ring * 900.0 ) * ( 1.0 - t ) * ( 1.0 - t );
+}
 
 vec3 refl( vec2 uv, float lod ) { return min( textureLod( tRefl, uv, lod ).rgb, vec3( 14.0 ) ); }
 
@@ -36,7 +53,7 @@ void main() {
   vec2 st = vWorld.xz / 2.3;
   vec3 mask = texture2D( tMask, vUvStreet ).rgb;
   vec3 light = texture2D( tLight, vUvStreet ).rgb;
-  light = light * light * ${(4 * BAKED_GAIN).toFixed(2)};
+  light = light * light * ${(4 * BAKED_GAIN).toFixed(2)} * dawn( vWorld.z );
   vec3 arm = texture2D( tArm, st ).rgb;
   vec3 albedo = texture2D( tDiffuse, st ).rgb * 0.62;
   // Variation à grande échelle, pour casser la répétition.
@@ -52,7 +69,11 @@ void main() {
 
   vec2 n = ( texture2D( tNormal, st ).xy * 2.0 - 1.0 ) * ( 1.0 - puddle ) * 0.55;
   // Frémissement discret de l'eau.
-  n += puddle * 0.006 * vec2( sin( vWorld.x * 9.0 + time * 1.3 + sin( vWorld.z * 7.0 ) ), cos( vWorld.z * 11.0 - time * 1.1 ) );
+  n += puddle * 0.006 * vec2( sin( vWorld.x * 9.0 + uTime * 1.3 + sin( vWorld.z * 7.0 ) ), cos( vWorld.z * 11.0 - uTime * 1.1 ) );
+  if ( uRain > 0.0 && dist < 16.0 ) {
+    vec2 wet = drops( vWorld.xz, 0.21, 1.5 ) + drops( vWorld.xz + 5.3, 0.33, 1.1 );
+    n += wet * uRain * ( 0.12 + 0.5 * puddle ) * ( 1.0 - smoothstep( 6.0, 16.0, dist ) );
+  }
   vec3 N = normalize( vec3( n.x, 1.0, -n.y ) );
   float cosT = saturate( dot( N, V ) );
   float rough = mix( 0.3 + 0.35 * arm.g, 0.02, puddle );
@@ -86,7 +107,7 @@ void main() {
 const BASE = "/world/";
 
 /** Chaussée mouillée : la scène est rendue une seconde fois en miroir, puis floutée selon l'humidité. */
-export default function Ground({ source, scale }: { source: THREE.Mesh; scale: number }) {
+export default function Ground({ source, scale, rain }: { source: THREE.Mesh; scale: number; rain: number }) {
   const { gl, scene, size, viewport } = useThree();
   const [diffuse, normal, arm, mask, light] = useLoader(THREE.TextureLoader, [
     `${BASE}asphalt-diffuse.webp`, `${BASE}asphalt-normal.webp`, `${BASE}asphalt-arm.webp`, `${BASE}ground-mask.webp`, `${BASE}ground-light.webp`,
@@ -122,9 +143,12 @@ export default function Ground({ source, scale }: { source: THREE.Mesh; scale: n
       fog: true,
       uniforms: THREE.UniformsUtils.merge([
         THREE.UniformsLib.fog,
-        { tDiffuse: { value: null }, tNormal: { value: null }, tArm: { value: null }, tMask: { value: null }, tLight: { value: null }, tRefl: { value: null }, reflMatrix: { value: new THREE.Matrix4() }, time: { value: 0 } },
+        { tDiffuse: { value: null }, tNormal: { value: null }, tArm: { value: null }, tMask: { value: null }, tLight: { value: null }, tRefl: { value: null }, reflMatrix: { value: new THREE.Matrix4() } },
       ]),
     });
+    m.uniforms.uTime = pulse.time;
+    m.uniforms.uWake = pulse.wake;
+    m.uniforms.uRain = { value: rain };
     Object.assign(m.uniforms.tDiffuse, { value: diffuse });
     Object.assign(m.uniforms.tNormal, { value: normal });
     Object.assign(m.uniforms.tArm, { value: arm });
@@ -137,7 +161,7 @@ export default function Ground({ source, scale }: { source: THREE.Mesh; scale: n
     g.matrixAutoUpdate = false;
     g.matrix.copy(source.matrixWorld);
     return g;
-  }, [source, diffuse, normal, arm, mask, light, target]);
+  }, [source, diffuse, normal, arm, mask, light, target, rain]);
 
   useEffect(() => {
     const k = viewport.dpr * scale;
@@ -145,7 +169,7 @@ export default function Ground({ source, scale }: { source: THREE.Mesh; scale: n
   }, [size, viewport.dpr, scale, target]);
   useEffect(() => () => target.dispose(), [target]);
 
-  useFrame(({ camera, clock }) => {
+  useFrame(({ camera }) => {
     const cam = camera as THREE.PerspectiveCamera;
     cam.updateMatrixWorld();
     // Caméra symétrique par rapport au plan y = 0.
@@ -160,7 +184,6 @@ export default function Ground({ source, scale }: { source: THREE.Mesh; scale: n
     mirror.projectionMatrixInverse.copy(cam.projectionMatrixInverse);
     mirror.updateMatrixWorld();
     const u = (mesh.material as THREE.ShaderMaterial).uniforms;
-    u.time.value = clock.elapsedTime;
     // Point (x,0,z) vu par la caméra miroir : même x à l'écran, y inversé.
     u.reflMatrix.value
       .set(0.5, 0, 0, 0.5, 0, 0.5, 0, 0.5, 0, 0, 0.5, 0.5, 0, 0, 0, 1)

@@ -57,7 +57,7 @@ export default function WorldLayer() {
         )}
       </div>
       {mode === "3d" && <ScrollDriver />}
-      {mode === "3d" && !ready && <p className="loading" role="status">La rue s’allume…</p>}
+      {mode === "3d" && !ready && <p className="loading" role="status">La rue va s’allumer…</p>}
     </>
   );
 }

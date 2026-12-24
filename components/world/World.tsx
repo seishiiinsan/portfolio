@@ -1,16 +1,18 @@
 "use client";
 import { Canvas, useFrame, useLoader, useThree } from "@react-three/fiber";
 import { PerformanceMonitor, useGLTF } from "@react-three/drei";
-import { Bloom, EffectComposer, Noise, SMAA, ToneMapping, Vignette } from "@react-three/postprocessing";
-import { BlendFunction, ToneMappingMode } from "postprocessing";
-import { Suspense, useEffect, useLayoutEffect, useMemo, useState } from "react";
+import { Bloom, DepthOfField, EffectComposer, Noise, SMAA, ToneMapping, Vignette } from "@react-three/postprocessing";
+import { BlendFunction, ToneMappingMode, type DepthOfFieldEffect } from "postprocessing";
+import { Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import * as THREE from "three";
 import { computeStops, curveSlope, curveX, panels, smooth } from "@/lib/street";
 import { CHAPTERS, world } from "@/lib/world";
 import Glass from "./Glass";
 import Ground from "./Ground";
+import Life from "./Life";
 import { DETAIL_LAYER, prepareStreet } from "./materials";
 import { linkFor, panelTexture, type Fonts } from "./panels";
+import { AWAKE, powerAt, pulse } from "./pulse";
 
 const FOG = "#4a4266";
 /** Au-dessus de 1, le panneau rayonne légèrement (bloom) tout en restant lisible. */
@@ -92,30 +94,54 @@ function Panels({ fonts, scale }: { fonts: Fonts; scale: number }) {
         const right = new THREE.Vector3(...p.right);
         const normal = new THREE.Vector3(...p.normal);
         const m = new THREE.Matrix4().makeBasis(right, new THREE.Vector3(0, 1, 0), normal).setPosition(...(p.center as [number, number, number]));
-        return { key, p, m, map: panelTexture(key, fonts, scale), href: linkFor(key) };
+        const material = new THREE.MeshBasicMaterial({ map: panelTexture(key, fonts, scale) });
+        const seed = (Math.abs(p.center[0] * 7.3 + p.center[1] * 3.1) % 1) * 0.8;
+        return { key, p, m, material, seed, href: linkFor(key) };
       }),
     [fonts, scale],
   );
-  useEffect(() => () => items.forEach((i) => i.map.dispose()), [items]);
+  useEffect(() => () => items.forEach((i) => (i.material.map!.dispose(), i.material.dispose())), [items]);
+  useFrame(() => {
+    for (const { material, p, seed } of items) material.color.setScalar(PANEL_GLOW * powerAt(p.center[2], seed));
+  });
 
-  return items.map(({ key, p, m, map, href }) => (
+  return items.map(({ key, p, m, material, href }) => (
     <mesh
       key={key}
       matrix={m}
       matrixAutoUpdate={false}
+      material={material}
       onClick={href ? () => (href.startsWith("mailto:") ? (location.href = href) : window.open(href, "_blank", "noopener")) : undefined}
       onPointerOver={href ? () => (document.body.style.cursor = "pointer") : undefined}
       onPointerOut={href ? () => (document.body.style.cursor = "") : undefined}
     >
       <planeGeometry args={[p.w, p.h]} />
-      <meshBasicMaterial map={map} color={new THREE.Color(PANEL_GLOW, PANEL_GLOW, PANEL_GLOW)} />
     </mesh>
   ));
 }
 
-const EYE = 1.62;
+/** Fait avancer le temps de la rue et, à l'arrivée, son allumage. */
+function Pulse() {
+  // Une arrivée directe sur un chapitre ou un visiteur qui préfère le calme trouvent la rue déjà allumée.
+  useLayoutEffect(() => {
+    pulse.wake.value = world.reduced || world.target > 0.02 ? AWAKE : -0.7;
+    pulse.sway.value = world.reduced ? 0 : 1;
+  }, []);
+  useFrame((_, delta) => {
+    const dt = Math.min(delta, 0.1);
+    if (!world.reduced) pulse.time.value += dt;
+    // Qui se met en marche n'attend pas : l'allumage presse le pas avec lui.
+    if (pulse.wake.value < AWAKE) pulse.wake.value += dt * (world.target > 0.02 ? 4 : 1);
+  });
+  return null;
+}
 
-function CameraRig() {
+const EYE = 1.62;
+/** Longueur d'un pas, et cadence maximale quand on défile vite (pas par seconde). */
+const STRIDE = 0.8;
+const CADENCE = 2.1;
+
+function CameraRig({ focus }: { focus: RefObject<DepthOfFieldEffect | null> }) {
   const { camera, size } = useThree();
   const stops = useMemo(() => {
     const cam = camera as THREE.PerspectiveCamera;
@@ -128,7 +154,9 @@ function CameraRig() {
     cam.updateProjectionMatrix();
     return computeStops(cam.fov, aspect);
   }, [camera, size]);
-  const tmp = useMemo(() => ({ look: new THREE.Vector3(), dir: new THREE.Vector3(), p: new THREE.Vector2() }), []);
+  const tmp = useMemo(() => ({ look: new THREE.Vector3(), dir: new THREE.Vector3(), p: new THREE.Vector2(), s: NaN, t: 0, blur: 0 }), []);
+  // Au doigt, le « pointeur » saute d'un toucher à l'autre : le regard ne le suit pas.
+  const mouse = useMemo(() => matchMedia("(hover: hover) and (pointer: fine)").matches, []);
 
   useFrame(({ pointer }, dt) => {
     const cam = camera as THREE.PerspectiveCamera;
@@ -172,17 +200,48 @@ function CameraRig() {
       // À l'entrée, on garde la chaussée visible sous le portique.
       tmp.dir.lerp(tmp.look, near === stops[0] ? w * 0.42 : w).normalize();
     }
-    if (!world.reduced) tmp.p.lerp(pointer, 1 - Math.exp(-dt * 2.5));
+    if (!world.reduced) {
+      const h = Math.min(Math.max(dt, 0.001), 0.1);
+      if (mouse) tmp.p.lerp(pointer, 1 - Math.exp(-h * 2.8));
+      // Balancement de la marche, d'autant plus net qu'on avance ; à l'arrêt, une simple respiration.
+      const speed = Number.isNaN(tmp.s) ? 0 : Math.abs(s - tmp.s) / h;
+      world.pace += (Math.min(speed / 1.6, 1) - world.pace) * (1 - Math.exp(-h * 4));
+      world.steps += Math.min(speed / STRIDE, CADENCE) * h;
+      tmp.t += h;
+      const beat = world.steps * Math.PI;
+      const sideways = (Math.sin(beat) * 0.016 * world.pace + Math.sin(tmp.t * 0.5) * 0.004) / n;
+      cam.position.x += sideways;
+      cam.position.z -= sideways * curveSlope(s);
+      cam.position.y += (Math.abs(Math.sin(beat)) - 0.5) * 0.026 * world.pace + Math.sin(tmp.t * 1.1) * 0.003;
+    }
+    tmp.s = s;
     tmp.look.copy(cam.position).add(tmp.dir);
     cam.up.set(0, 1, 0);
     cam.lookAt(tmp.look);
-    cam.rotateY(-tmp.p.x * 0.035);
-    cam.rotateX(tmp.p.y * 0.02);
+    // La tête suit la souris : largement en marchant, à peine devant un panneau à lire.
+    const free = 1 - 0.62 * w;
+    cam.rotateY(-tmp.p.x * 0.17 * free);
+    cam.rotateX(tmp.p.y * 0.075 * free);
+    cam.rotateZ(Math.sin(world.steps * Math.PI) * 0.0022 * world.pace);
+    world.x = cam.position.x;
+    world.z = cam.position.z;
+    world.yaw = Math.atan2(-(tmp.dir.x), -tmp.dir.z) - tmp.p.x * 0.17 * free;
+
+    // Mise au point sur la boutique devant laquelle on s'arrête ; le reste s'adoucit.
+    const lens = focus.current;
+    if (lens) {
+      const on = near && near !== stops[0] ? smooth(0.25, 0.9, w) : 0;
+      tmp.blur += (on - tmp.blur) * (1 - Math.exp(-Math.min(dt, 0.1) * 4));
+      const d = near ? Math.hypot(near.target[0] - cam.position.x, near.target[2] - cam.position.z) : 12;
+      lens.cocMaterial.focusDistance = d + 1.2;
+      lens.cocMaterial.focusRange = d * 0.55 + 5 + (1 - tmp.blur) * 60;
+      lens.bokehScale = 2 * tmp.blur;
+    }
   });
   return null;
 }
 
-function Street({ url, shops, reflection }: { url: string; shops: string; reflection: number }) {
+function Street({ url, shops, reflection, rain }: { url: string; shops: string; reflection: number; rain: number }) {
   const gltf = useGLTF(url, false, true);
   const { gl } = useThree();
   const ground = useMemo(() => {
@@ -196,7 +255,7 @@ function Street({ url, shops, reflection }: { url: string; shops: string; reflec
   return (
     <>
       <primitive object={gltf.scene} />
-      {ground && <Ground source={ground} scale={reflection} />}
+      {ground && <Ground source={ground} scale={reflection} rain={rain} />}
       <Suspense fallback={null}>
         <Shops url={shops} />
       </Suspense>
@@ -230,6 +289,8 @@ function Ready({ onReady }: { onReady: () => void }) {
 export default function World({ lite, fonts, onReady }: { lite: boolean; fonts: Fonts; onReady: () => void }) {
   const [dpr, setDpr] = useState(() => Math.min(window.devicePixelRatio, lite ? 1.5 : 1.75));
   const [effects, setEffects] = useState(!lite);
+  const [lens, setLens] = useState(!lite);
+  const focus = useRef<DepthOfFieldEffect>(null);
 
   return (
     <Canvas
@@ -242,22 +303,29 @@ export default function World({ lite, fonts, onReady }: { lite: boolean; fonts: 
     >
       <color attach="background" args={[FOG]} />
       <fogExp2 attach="fog" args={[FOG, 0.0085]} />
-      <CameraRig />
+      <CameraRig focus={focus} />
       <Suspense fallback={null}>
+        <Pulse />
         <Surroundings />
         <Panels fonts={fonts} scale={lite ? 0.75 : 1} />
-        <Street url={lite ? "/world/street-lite.glb" : "/world/street.glb"} shops={lite ? "/world/shops-lite.glb" : "/world/shops.glb"} reflection={lite ? 0.35 : 0.5} />
+        <Street url={lite ? "/world/street-lite.glb" : "/world/street.glb"} shops={lite ? "/world/shops-lite.glb" : "/world/shops.glb"} reflection={lite ? 0.35 : 0.5} rain={world.reduced ? 0 : 1} />
+        <Life lite={lite} />
         <Ready onReady={onReady} />
         <PerformanceMonitor
           flipflops={2}
-          onDecline={() => setDpr((d) => {
-            if (d <= 1) setEffects(false);
-            return Math.max(0.8, d - 0.35);
-          })}
+          onDecline={() => {
+            // On renonce d'abord au flou, puis à la définition, enfin aux autres effets.
+            if (lens) return setLens(false);
+            setDpr((d) => {
+              if (d <= 1) setEffects(false);
+              return Math.max(0.8, d - 0.35);
+            });
+          }}
         />
       </Suspense>
       {effects && (
         <EffectComposer multisampling={0}>
+          {lens ? <DepthOfField ref={focus} focusDistance={12} focusRange={60} bokehScale={0} resolutionScale={0.5} /> : <></>}
           <Bloom mipmapBlur intensity={0.55} luminanceThreshold={0.95} luminanceSmoothing={0.35} radius={0.72} />
           <ToneMapping mode={ToneMappingMode.ACES_FILMIC} />
           <SMAA />

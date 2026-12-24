@@ -23,11 +23,17 @@ h1, h2 { font-family: var(--display), system-ui, sans-serif; font-weight: 400; l
 .nav nav a:hover { text-decoration: underline; text-underline-offset: 5px; text-decoration-thickness: 2px; }
 .mode-toggle { font: inherit; color: var(--night); background: var(--paper); border: 0; border-radius: 4px; padding: 7px 13px; cursor: pointer; }
 .mode-toggle:hover { background: #fff; }
+.sound-toggle { display: inline-flex; align-items: center; gap: 7px; min-height: 40px; padding: 0 4px; font: inherit; color: inherit; background: none; border: 0; cursor: pointer; }
+.sound-toggle[aria-pressed="true"] { color: #ffd36b; }
+.sound-toggle:hover span { text-decoration: underline; text-underline-offset: 5px; text-decoration-thickness: 2px; }
 [data-nowebgl] .mode-toggle { display: none; }
 
 /* Rue */
 .world { position: fixed; inset: 0; background: var(--night) url(/world/poster.webp) center / cover; }
 @media (orientation: portrait) { .world { background-image: url(/world/poster-portrait.webp); } }
+/* La 3D arrive rue éteinte, puis les lampes s'allument : l'image d'attente est donc la même rue, éteinte. */
+[data-mode="3d"] .world { background-image: url(/world/poster-off.webp); }
+@media (orientation: portrait) { [data-mode="3d"] .world { background-image: url(/world/poster-portrait-off.webp); } }
 .world > div { opacity: 0; transition: opacity 1.1s ease; }
 .world[data-ready] > div { opacity: 1; }
 .loading { position: fixed; right: 28px; bottom: 26px; z-index: 5; font-size: 15px; font-weight: 700; text-shadow: 0 1px 8px #000; }
@@ -83,7 +89,8 @@ main { position: relative; }
 @media (max-width: 640px) {
   .nav { padding: 14px 16px; font-size: 14px; }
   .nav nav { gap: 14px; }
-  .nav nav a:not([href="#contact"]) { display: none; }
+  .nav nav a:not([href="#contact"]), .sound-toggle span { display: none; }
+  .sound-toggle { min-width: 40px; justify-content: center; }
   .hero, [data-mode="3d"] .contact { padding-inline: 16px; }
   [data-mode="text"] .chapter:not(.hero) { padding-inline: 16px; }
   [data-mode="text"] .project .content { padding: 30px 22px; }

@@ -10,6 +10,7 @@ $PY textures.py /tmp/rue     # enseignes, fenêtres, distributeurs, livres, lett
 $PY atlas.py /tmp/rue        # textures des objets de vitrine réunies en un atlas
 $PY build.py /tmp/rue        # modélisation et calcul de lumière, 15 min environ sur 4 cœurs
 $PY export.py /tmp/rue ../../public/world
+$PY life.py /tmp/rue ../../public/world   # chat et passant (ajouter --look pour un aperçu)
 ./optimize.sh /tmp/rue ../../public/world
 ```
 
