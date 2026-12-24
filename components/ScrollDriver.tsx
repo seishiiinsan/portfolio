@@ -1,6 +1,7 @@
 "use client";
 import { useEffect } from "react";
 import Lenis from "lenis";
+import { ENTER, getVisit, setVisit, subscribeVisit, type ShopId } from "@/lib/visit";
 import { CHAPTERS, world } from "@/lib/world";
 
 /**
@@ -68,6 +69,7 @@ export default function ScrollDriver() {
       const i = a ? (CHAPTERS as readonly string[]).indexOf(a.hash.slice(1)) : -1;
       if (i < 0 || e.metaKey || e.ctrlKey) return;
       e.preventDefault();
+      setVisit(null);
       history.replaceState(null, "", a!.hash);
       if (lenis) lenis.scrollTo(anchors[i], { duration: 2.4 });
       else scrollTo(0, anchors[i]);
@@ -79,7 +81,41 @@ export default function ScrollDriver() {
       world.current = world.target = start;
     }
 
+    // Entrer dans une boutique : on se place d'abord devant, puis le défilement se fige.
+    const onEnter = (e: Event) => {
+      const id = (e as CustomEvent<ShopId>).detail;
+      const at = CHAPTERS.indexOf(id);
+      if (getVisit()) return;
+      if (Math.abs(world.target - at) < 0.45) return setVisit(id);
+      if (!lenis) {
+        scrollTo(0, anchors[at]);
+        setVisit(id);
+      } else lenis.scrollTo(anchors[at], { duration: 1.6, onComplete: () => setVisit(id) });
+    };
+    addEventListener(ENTER, onEnter);
+    let since = 0;
+    const offVisit = subscribeVisit(() => {
+      const inside = getVisit() !== null;
+      since = performance.now();
+      // Lenis retient molette et doigt ; la barre de défilement reste, pour ne pas redimensionner la scène.
+      if (inside) lenis?.stop();
+      else lenis?.start();
+    });
+    // Vouloir défiler depuis l'intérieur, c'est vouloir repartir.
+    const leave = () => {
+      if (getVisit() && performance.now() - since > 1500) setVisit(null);
+    };
+    const onScrollKey = (e: KeyboardEvent) => ["ArrowDown", "ArrowUp", "PageDown", "PageUp"].includes(e.key) && leave();
+    addEventListener("wheel", leave, { passive: true });
+    addEventListener("touchmove", leave, { passive: true });
+    addEventListener("keydown", onScrollKey);
+
     return () => {
+      removeEventListener(ENTER, onEnter);
+      removeEventListener("wheel", leave);
+      removeEventListener("touchmove", leave);
+      removeEventListener("keydown", onScrollKey);
+      offVisit();
       document.removeEventListener("click", onClick);
       cancelAnimationFrame(raf);
       lenis?.destroy();

@@ -175,7 +175,7 @@ function level(x: Float32Array, rms: number) {
 
 type Source = { x: number; z: number; gain: GainNode; pan: StereoPannerNode; wall: BiquadFilterNode };
 
-export type Ambience = { stop: () => void; dive: (inside: number) => void };
+export type Ambience = { stop: () => void };
 
 /** Rend la main à l'affichage entre deux calculs longs. */
 const breathe = () => new Promise((r) => setTimeout(r, 30));
@@ -267,9 +267,10 @@ export async function compose(ctx: BaseAudioContext) {
 
   let steps = Math.floor(world.steps);
   let nextDrip = 0.4;
-  /** Place les sources autour du visiteur ; `inside` va de 0 (rue) à 1 (dans la boutique). */
-  const update = (inside: number, at = ctx.currentTime, snap = false) => {
+  /** Place les sources autour du visiteur ; en boutique, la rue s'assourdit et la musique s'éclaircit. */
+  const update = (at = ctx.currentTime, snap = false) => {
     const set = (p: AudioParam, v: number) => (snap ? p.setValueAtTime(v, at) : p.setTargetAtTime(v, at, 0.12));
+    const { inside } = world;
     let near = Infinity;
     let best = -1;
     sources.forEach((s, i) => {
@@ -305,14 +306,12 @@ export async function compose(ctx: BaseAudioContext) {
 /** Démarre l'ambiance dans un contexte créé pendant le clic : les navigateurs l'exigent. */
 export async function startAmbience(ctx: AudioContext): Promise<Ambience> {
   const { out, update } = await compose(ctx);
-  let inside = 0;
   out.gain.setValueAtTime(0, ctx.currentTime);
   out.gain.linearRampToValueAtTime(0.9, ctx.currentTime + 1.6);
-  const timer = setInterval(() => ctx.state === "running" && update(inside), 60);
+  const timer = setInterval(() => ctx.state === "running" && update(), 60);
   const onHide = () => void (document.hidden ? ctx.suspend() : ctx.resume());
   document.addEventListener("visibilitychange", onHide);
   return {
-    dive: (v) => (inside = v),
     stop() {
       clearInterval(timer);
       document.removeEventListener("visibilitychange", onHide);

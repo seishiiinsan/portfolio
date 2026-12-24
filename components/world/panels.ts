@@ -25,7 +25,6 @@ const projectFor = (id: string) => projects.find((p) => p.title.toLowerCase().st
 export function linkFor(key: string): string | undefined {
   const id = key.split(":")[0];
   if (id === "contact") return `mailto:${profile.email}`;
-  if (id in PROJECT_STYLE) return projectFor(id).href;
   return undefined;
 }
 
@@ -92,7 +91,74 @@ function chips(g: Ctx, items: string[], x: number, y: number, size: number, widt
   }
 }
 
-function draw(key: string, g: Ctx, w: number, h: number, f: Fonts) {
+/** Remplit un cadre avec une image, en la rognant au besoin. */
+function cover(g: Ctx, img: HTMLImageElement, x: number, y: number, w: number, h: number) {
+  const k = Math.max(w / img.width, h / img.height);
+  const [sw, sh] = [w / k, h / k];
+  g.drawImage(img, (img.width - sw) / 2, 0, sw, sh, x, y, w, h);
+}
+
+/** Grand caisson suspendu au fond d'une boutique : le projet en détail. */
+function drawBoard(id: string, g: Ctx, w: number, h: number, f: Fonts, img?: HTMLImageElement) {
+  const st = PROJECT_STYLE[id];
+  const p = projectFor(id);
+  const B = `700 $ ${f.text}`;
+  const D = `400 $ ${f.display}`;
+  const wide = w > h;
+  g.textBaseline = "alphabetic";
+  g.fillStyle = "#faf3e6";
+  g.fillRect(0, 0, w, h);
+  // Visuel : à gauche sur le caisson large, en haut sur le caisson haut.
+  const [vw, vh] = wide ? [w * 0.5, h] : [w, h * 0.36];
+  g.fillStyle = st.bg;
+  g.fillRect(0, 0, vw, vh);
+  if (img) {
+    // Capture entière, posée sur la couleur du projet.
+    const k = Math.min((vw * 0.92) / img.width, (vh * 0.9) / img.height);
+    const [iw, ih] = [img.width * k, img.height * k];
+    g.save();
+    g.shadowColor = "rgba(0,0,0,.35)";
+    g.shadowBlur = vw * 0.04;
+    g.shadowOffsetY = vw * 0.012;
+    g.drawImage(img, (vw - iw) / 2, (vh - ih) / 2, iw, ih);
+    g.restore();
+  } else {
+    g.fillStyle = st.fg;
+    g.textAlign = "center";
+    const s = fitSize(g, p.title.toUpperCase(), D, vw * 0.8, vh * 0.34);
+    g.font = D.replace("$", `${s}px`);
+    g.fillText(p.title.toUpperCase(), vw / 2, vh * 0.52 + s * 0.2);
+    g.fillStyle = st.ink;
+    g.font = `700 ${Math.min(vw, vh) * 0.07}px ${f.text}`;
+    g.fillText("Captures à venir", vw / 2, vh * 0.9);
+    g.textAlign = "left";
+  }
+  const u = wide ? h : w; // unité de taille des textes
+  const x = wide ? vw + u * 0.07 : u * 0.08;
+  const tw = w - x - u * (wide ? 0.07 : 0.08);
+  let y = wide ? u * 0.06 : vh + u * 0.05;
+  const accent = st.bg === "#ffe3dd" ? st.fg : st.bg;
+  g.fillStyle = accent;
+  const s = fitSize(g, p.title, D, tw, u * 0.13);
+  g.font = D.replace("$", `${s}px`);
+  y += s;
+  g.fillText(p.title, x, y);
+  y += u * 0.035;
+  g.fillRect(x, y, tw, u * 0.007);
+  g.fillStyle = "#241a14";
+  y = para(g, p.description, x, y + u * 0.03, tw, u * 0.066, B, 1.3);
+  const fact = (label: string, value: string) => {
+    g.fillStyle = accent;
+    y = para(g, label, x, y + u * 0.03, tw, u * 0.042, B, 1.3);
+    g.fillStyle = "#241a14";
+    y = para(g, value, x, y, tw, u * 0.054, B, 1.25);
+  };
+  fact("Mon rôle", p.role);
+  chips(g, [p.year, ...p.tags], x, h - u * 0.15, u * 0.05, tw, f, accent);
+  backlight(g, w, h);
+}
+
+function draw(key: string, g: Ctx, w: number, h: number, f: Fonts, img?: HTMLImageElement) {
   const B = `700 $ ${f.text}`;
   const D = `400 $ ${f.display}`;
   const [id, part] = key.split(":");
@@ -125,7 +191,8 @@ function draw(key: string, g: Ctx, w: number, h: number, f: Fonts) {
       g.fillStyle = st.fg;
       center(p.title.toUpperCase(), h * 0.5, h * 0.66, w * 0.8, D);
     } else if (part === "screen") {
-      // Emplacement provisoire : à remplacer par une vraie capture du projet.
+      if (img) return cover(g, img, 0, 0, w, h);
+      // Sans capture dans content.ts, l'écran annonce le projet.
       fill("#f1ede6");
       g.fillStyle = st.bg === "#ffe3dd" ? "#7a1228" : st.bg;
       g.fillRect(0, 0, w, h * 0.13);
@@ -159,14 +226,11 @@ function draw(key: string, g: Ctx, w: number, h: number, f: Fonts) {
       y = para(g, p.description, m, y + h * 0.035, w - m * 2, w * 0.074, B);
       g.fillStyle = st.ink;
       para(g, p.role, m, y + h * 0.022, w - m * 2, w * 0.054, B);
-      chips(g, p.tags, m, h * (p.href ? 0.805 : 0.89), w * 0.05, w - m * 2, f, st.fg);
-      if (p.href) {
-        g.fillStyle = st.fg;
-        g.fillRect(m, h * 0.888, w - m * 2, h * 0.07);
-        g.fillStyle = st.bg;
-        g.font = `700 ${w * 0.056}px ${f.text}`;
-        g.fillText(`Visiter ${p.href.replace(/^https?:\/\//, "")}`, m + w * 0.035, h * 0.934);
-      }
+      chips(g, p.tags, m, h * 0.805, w * 0.05, w - m * 2, f, st.fg);
+      g.fillStyle = st.fg;
+      g.fillRect(m, h * 0.888, w - m * 2, h * 0.07);
+      g.fillStyle = st.bg;
+      center("Entrer dans la boutique", h * 0.923, w * 0.058, w * 0.74, B);
     }
   } else if (id === "about") {
     const m = w * 0.08;
@@ -272,16 +336,36 @@ function draw(key: string, g: Ctx, w: number, h: number, f: Fonts) {
   backlight(g, w, h);
 }
 
-export function panelTexture(key: string, fonts: Fonts, scale: number) {
-  const p = panels[key];
-  const small = key.endsWith(":fascia") || key.endsWith(":screen");
-  const density = (key === "hero" ? 300 : small ? 190 : 620) * scale;
+/** Texture dessinée tout de suite, puis redessinée si le projet fournit une capture. */
+function painted(w: number, h: number, src: string | undefined, paint: (g: Ctx, w: number, h: number, img?: HTMLImageElement) => void) {
   const c = document.createElement("canvas");
-  c.width = Math.round(p.w * density);
-  c.height = Math.round(p.h * density);
-  draw(key, c.getContext("2d")!, c.width, c.height, fonts);
+  c.width = Math.round(w);
+  c.height = Math.round(h);
+  const g = c.getContext("2d")!;
+  paint(g, c.width, c.height);
   const t = new THREE.CanvasTexture(c);
   t.colorSpace = THREE.SRGBColorSpace;
   t.anisotropy = 8;
+  if (src) {
+    const img = new Image();
+    img.onload = () => {
+      paint(g, c.width, c.height, img);
+      t.needsUpdate = true;
+    };
+    img.src = src;
+  }
   return t;
+}
+
+export function panelTexture(key: string, fonts: Fonts, scale: number) {
+  const p = panels[key];
+  const screen = key.endsWith(":screen");
+  const small = key.endsWith(":fascia") || screen;
+  const density = (key === "hero" ? 300 : small ? 190 : 620) * scale;
+  const src = screen ? projectFor(key.split(":")[0]).image : undefined;
+  return painted(p.w * density, p.h * density, src, (g, w, h, img) => draw(key, g, w, h, fonts, img));
+}
+
+export function boardTexture(id: string, fonts: Fonts, w: number, h: number, scale: number) {
+  return painted(w * 640 * scale, h * 640 * scale, projectFor(id).image, (g, cw, ch, img) => drawBoard(id, g, cw, ch, fonts, img));
 }

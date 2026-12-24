@@ -1,15 +1,17 @@
 "use client";
-import { Canvas, useFrame, useLoader, useThree } from "@react-three/fiber";
+import { Canvas, useFrame, useLoader, useThree, type ThreeEvent } from "@react-three/fiber";
 import { PerformanceMonitor, useGLTF } from "@react-three/drei";
 import { Bloom, DepthOfField, EffectComposer, Noise, SMAA, ToneMapping, Vignette } from "@react-three/postprocessing";
 import { BlendFunction, ToneMappingMode, type DepthOfFieldEffect } from "postprocessing";
 import { Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import * as THREE from "three";
 import { computeStops, curveSlope, curveX, panels, smooth } from "@/lib/street";
+import { enter, getVisit, inShop, isShop, type ShopId } from "@/lib/visit";
 import { CHAPTERS, world } from "@/lib/world";
 import Glass from "./Glass";
 import Ground from "./Ground";
 import Life from "./Life";
+import Boards, { boardPose } from "./Boards";
 import { DETAIL_LAYER, prepareStreet } from "./materials";
 import { linkFor, panelTexture, type Fonts } from "./panels";
 import { AWAKE, powerAt, pulse } from "./pulse";
@@ -87,6 +89,17 @@ function Surroundings() {
   );
 }
 
+/** Les panneaux d'un projet font entrer dans sa boutique ; celui du contact ouvre un courriel. */
+function opener(key: string) {
+  const id = key.split(":")[0];
+  if (isShop(id)) return () => enter(id);
+  const href = linkFor(key);
+  return href ? () => void (location.href = href) : undefined;
+}
+
+/** La page entière sert de source d'événements : un clic sur un bouton du site n'est pas un clic dans la rue. */
+const inStreet = (e: ThreeEvent<MouseEvent>) => !getVisit() && !(e.nativeEvent.target as Element | null)?.closest?.("a, button");
+
 function Panels({ fonts, scale }: { fonts: Fonts; scale: number }) {
   const items = useMemo(
     () =>
@@ -96,7 +109,7 @@ function Panels({ fonts, scale }: { fonts: Fonts; scale: number }) {
         const m = new THREE.Matrix4().makeBasis(right, new THREE.Vector3(0, 1, 0), normal).setPosition(...(p.center as [number, number, number]));
         const material = new THREE.MeshBasicMaterial({ map: panelTexture(key, fonts, scale) });
         const seed = (Math.abs(p.center[0] * 7.3 + p.center[1] * 3.1) % 1) * 0.8;
-        return { key, p, m, material, seed, href: linkFor(key) };
+        return { key, p, m, material, seed, open: opener(key) };
       }),
     [fonts, scale],
   );
@@ -105,15 +118,15 @@ function Panels({ fonts, scale }: { fonts: Fonts; scale: number }) {
     for (const { material, p, seed } of items) material.color.setScalar(PANEL_GLOW * powerAt(p.center[2], seed));
   });
 
-  return items.map(({ key, p, m, material, href }) => (
+  return items.map(({ key, p, m, material, open }) => (
     <mesh
       key={key}
       matrix={m}
       matrixAutoUpdate={false}
       material={material}
-      onClick={href ? () => (href.startsWith("mailto:") ? (location.href = href) : window.open(href, "_blank", "noopener")) : undefined}
-      onPointerOver={href ? () => (document.body.style.cursor = "pointer") : undefined}
-      onPointerOut={href ? () => (document.body.style.cursor = "") : undefined}
+      onClick={open && ((e) => inStreet(e) && open())}
+      onPointerOver={open && (() => !getVisit() && (document.body.style.cursor = "pointer"))}
+      onPointerOut={open && (() => (document.body.style.cursor = ""))}
     >
       <planeGeometry args={[p.w, p.h]} />
     </mesh>
@@ -141,6 +154,20 @@ const EYE = 1.62;
 const STRIDE = 0.8;
 const CADENCE = 2.1;
 
+/** Point d'une courbe lisse passant par quatre points, départ et arrivée compris. */
+function along(p: THREE.Vector3[], t: number, out: THREE.Vector3) {
+  const x = Math.min(t, 0.99999) * (p.length - 1);
+  const i = Math.floor(x);
+  const f = x - i;
+  const a = p[Math.max(i - 1, 0)];
+  const b = p[i];
+  const c = p[i + 1];
+  const d = p[Math.min(i + 2, p.length - 1)];
+  const at = (k: "x" | "y" | "z") =>
+    0.5 * (2 * b[k] + (c[k] - a[k]) * f + (2 * a[k] - 5 * b[k] + 4 * c[k] - d[k]) * f * f + (3 * b[k] - a[k] - 3 * c[k] + d[k]) * f * f * f);
+  return out.set(at("x"), at("y"), at("z"));
+}
+
 function CameraRig({ focus }: { focus: RefObject<DepthOfFieldEffect | null> }) {
   const { camera, size } = useThree();
   const stops = useMemo(() => {
@@ -152,9 +179,10 @@ function CameraRig({ focus }: { focus: RefObject<DepthOfFieldEffect | null> }) {
     cam.near = 0.08;
     cam.far = 260;
     cam.updateProjectionMatrix();
+    world.inside = getVisit() ? 1 : 0;
     return computeStops(cam.fov, aspect);
   }, [camera, size]);
-  const tmp = useMemo(() => ({ look: new THREE.Vector3(), dir: new THREE.Vector3(), p: new THREE.Vector2(), s: NaN, t: 0, blur: 0 }), []);
+  const tmp = useMemo(() => ({ look: new THREE.Vector3(), dir: new THREE.Vector3(), p: new THREE.Vector2(), s: NaN, t: 0, blur: 0, shop: null as ShopId | null, eye: new THREE.Vector3(), at: new THREE.Vector3(), way: [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()], from: new THREE.Quaternion() }), []);
   // Au doigt, le « pointeur » saute d'un toucher à l'autre : le regard ne le suit pas.
   const mouse = useMemo(() => matchMedia("(hover: hover) and (pointer: fine)").matches, []);
 
@@ -223,6 +251,31 @@ function CameraRig({ focus }: { focus: RefObject<DepthOfFieldEffect | null> }) {
     cam.rotateY(-tmp.p.x * 0.17 * free);
     cam.rotateX(tmp.p.y * 0.075 * free);
     cam.rotateZ(Math.sin(world.steps * Math.PI) * 0.0022 * world.pace);
+
+    // Visite : la caméra longe l'enseigne, passe par la première travée et se tourne vers le caisson.
+    const visit = getVisit();
+    if (visit) tmp.shop = visit;
+    const go = world.reduced ? (visit ? 1 : 0) : Math.min(1, Math.max(0, world.inside + (Math.min(dt, 0.1) / 2.7) * (visit ? 1 : -1)));
+    world.inside = go;
+    if (tmp.shop && go > 0) {
+      const [outside, pane, stand] = tmp.way;
+      outside.set(...inShop(tmp.shop, 2.35, EYE, -1.25));
+      pane.set(...inShop(tmp.shop, 2.1, 1.56, 0));
+      const pose = boardPose(tmp.shop, cam.aspect);
+      stand.set(...pose.eye);
+      const e = go * go * go * (go * (go * 6 - 15) + 10);
+      along([cam.position, outside, pane, stand], e, tmp.eye);
+      tmp.from.copy(cam.quaternion);
+      cam.position.copy(tmp.eye);
+      tmp.at.set(...pose.center);
+      tmp.at.y -= 0.1; // laisse la place des boutons sous le caisson
+      cam.lookAt(tmp.at);
+      cam.rotateY(-tmp.p.x * 0.1);
+      cam.rotateX(tmp.p.y * 0.05);
+      // Le regard se tourne vers la boutique avant que le corps n'y entre.
+      const turn = smooth(0.08, 0.8, e);
+      cam.quaternion.slerpQuaternions(tmp.from, cam.quaternion.clone(), turn);
+    } else if (!visit) tmp.shop = null;
     world.x = cam.position.x;
     world.z = cam.position.z;
     world.yaw = Math.atan2(-(tmp.dir.x), -tmp.dir.z) - tmp.p.x * 0.17 * free;
@@ -230,7 +283,7 @@ function CameraRig({ focus }: { focus: RefObject<DepthOfFieldEffect | null> }) {
     // Mise au point sur la boutique devant laquelle on s'arrête ; le reste s'adoucit.
     const lens = focus.current;
     if (lens) {
-      const on = near && near !== stops[0] ? smooth(0.25, 0.9, w) : 0;
+      const on = go > 0 ? 0 : near && near !== stops[0] ? smooth(0.25, 0.9, w) : 0;
       tmp.blur += (on - tmp.blur) * (1 - Math.exp(-Math.min(dt, 0.1) * 4));
       const d = near ? Math.hypot(near.target[0] - cam.position.x, near.target[2] - cam.position.z) : 12;
       lens.cocMaterial.focusDistance = d + 1.2;
@@ -310,6 +363,7 @@ export default function World({ lite, fonts, onReady }: { lite: boolean; fonts: 
         <Panels fonts={fonts} scale={lite ? 0.75 : 1} />
         <Street url={lite ? "/world/street-lite.glb" : "/world/street.glb"} shops={lite ? "/world/shops-lite.glb" : "/world/shops.glb"} reflection={lite ? 0.35 : 0.5} rain={world.reduced ? 0 : 1} />
         <Life lite={lite} />
+        <Boards fonts={fonts} scale={lite ? 0.75 : 1} />
         <Ready onReady={onReady} />
         <PerformanceMonitor
           flipflops={2}
