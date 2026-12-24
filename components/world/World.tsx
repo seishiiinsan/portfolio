@@ -1,24 +1,28 @@
 "use client";
 import { Canvas, useFrame, useLoader, useThree, type ThreeEvent } from "@react-three/fiber";
-import { PerformanceMonitor, useGLTF } from "@react-three/drei";
+import { PerformanceMonitor } from "@react-three/drei";
 import { Bloom, DepthOfField, EffectComposer, Noise, SMAA, ToneMapping, Vignette } from "@react-three/postprocessing";
 import { BlendFunction, ToneMappingMode, type DepthOfFieldEffect } from "postprocessing";
-import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentType, type RefObject } from "react";
 import * as THREE from "three";
+import { report } from "@/lib/progress";
 import { computeStops, curveSlope, curveX, panels, smooth } from "@/lib/street";
-import { isChristmas } from "@/lib/season";
+import { getSeason, type SeasonId } from "@/lib/season";
 import { enter, getVisit, inShop, isShop, type ShopId } from "@/lib/visit";
 import { CHAPTERS, world } from "@/lib/world";
 import Glass from "./Glass";
 import Ground from "./Ground";
 import Life from "./Life";
 import Boards, { boardPose } from "./Boards";
+import { useGlb, warm } from "./load";
 import { DETAIL_LAYER, prepareStreet } from "./materials";
 import { linkFor, panelTexture, type Fonts } from "./panels";
 import { AWAKE, powerAt, pulse } from "./pulse";
 
-/** Chargé seulement pendant les fêtes. */
-const Christmas = lazy(() => import("./Christmas"));
+/** Décor de chaque fête, chargé seulement pendant celle-ci (dates dans lib/season.ts). */
+const DECOR: Record<SeasonId, ComponentType<{ lite: boolean }>> = {
+  noel: lazy(() => import("./Christmas")),
+};
 
 const FOG = "#4a4266";
 /** Au-dessus de 1, le panneau rayonne légèrement (bloom) tout en restant lisible. */
@@ -299,7 +303,7 @@ function CameraRig({ focus }: { focus: RefObject<DepthOfFieldEffect | null> }) {
 }
 
 function Street({ url, shops, reflection, rain }: { url: string; shops: string; reflection: number; rain: number }) {
-  const gltf = useGLTF(url, false, true);
+  const gltf = useGlb(url, (part) => report("street", part));
   const { gl } = useThree();
   const ground = useMemo(() => {
     prepareStreet(gltf.scene, Math.min(8, gl.capabilities.getMaxAnisotropy()));
@@ -325,10 +329,37 @@ function Street({ url, shops, reflection, rain }: { url: string; shops: string; 
 
 /** Garni des boutiques : chargé une fois la rue en place, pour ne pas retarder la première image. */
 function Shops({ url }: { url: string }) {
-  const gltf = useGLTF(url, false, true);
-  const { gl } = useThree();
-  useMemo(() => prepareStreet(gltf.scene, Math.min(8, gl.capabilities.getMaxAnisotropy())), [gltf, gl]);
-  return <primitive object={gltf.scene} />;
+  const gltf = useGlb(url);
+  const { gl, scene, camera } = useThree();
+  const [ready, setReady] = useState(false);
+  useEffect(() => {
+    let live = true;
+    prepareStreet(gltf.scene, Math.min(8, gl.capabilities.getMaxAnisotropy()));
+    warm(gl, gltf.scene, camera, scene, outputs()).then(() => live && setReady(true));
+    return () => {
+      live = false;
+    };
+  }, [gltf, gl, scene, camera]);
+  return ready ? <primitive object={gltf.scene} /> : null;
+}
+
+/** Les deux sorties où la scène est dessinée : l'écran, et les images intermédiaires. */
+let offscreen: THREE.WebGLRenderTarget | null = null;
+const outputs = () => [null, (offscreen ??= new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType }))];
+
+/** Une fois tout chargé, prépare la carte graphique, puis lance le rendu. */
+function Warmup({ onDone }: { onDone: () => void }) {
+  const { gl, scene, camera } = useThree();
+  useEffect(() => {
+    let live = true;
+    report("street", 1);
+    report("rest", 1);
+    warm(gl, scene, camera, scene, outputs(), (part) => report("warm", part)).then(() => live && onDone());
+    return () => {
+      live = false;
+    };
+  }, [gl, scene, camera, onDone]);
+  return null;
 }
 
 /** Signale la première image réellement affichée. */
@@ -346,17 +377,29 @@ function Ready({ onReady }: { onReady: () => void }) {
 export default function World({ lite, fonts, onReady }: { lite: boolean; fonts: Fonts; onReady: () => void }) {
   const [dpr, setDpr] = useState(() => Math.min(window.devicePixelRatio, lite ? 1.5 : 1.75));
   const [effects, setEffects] = useState(!lite);
-  const [snow] = useState(() => {
-    const on = isChristmas();
-    pulse.snow.value = on ? 1 : 0;
-    return on;
+  const [season] = useState(() => {
+    const id = getSeason();
+    pulse.snow.value = id === "noel" ? 1 : 0;
+    return id;
   });
+  const snow = season === "noel";
+  const Decor = season && DECOR[season];
   const [lens, setLens] = useState(!lite);
   const focus = useRef<DepthOfFieldEffect>(null);
+  const [warmed, setWarmed] = useState(false);
+  const start = useCallback(() => setWarmed(true), []);
+
+  useEffect(() => {
+    report("code", 1);
+    const files = THREE.DefaultLoadingManager;
+    files.onProgress = (_, loaded, total) => report("rest", loaded / total);
+    return () => void (files.onProgress = () => {});
+  }, []);
 
   return (
     <Canvas
       dpr={dpr}
+      frameloop={warmed ? "always" : "never"}
       gl={{ antialias: lite, powerPreference: "high-performance", stencil: false, toneMapping: THREE.ACESFilmicToneMapping, toneMappingExposure: 1.15 }}
       camera={{ position: [0, EYE, 10] }}
       eventSource={document.body}
@@ -372,8 +415,9 @@ export default function World({ lite, fonts, onReady }: { lite: boolean; fonts: 
         <Panels fonts={fonts} scale={lite ? 0.75 : 1} />
         <Street url={lite ? "/world/street-lite.glb" : "/world/street.glb"} shops={lite ? "/world/shops-lite.glb" : "/world/shops.glb"} reflection={lite ? 0.35 : 0.5} rain={world.reduced || snow ? 0 : 1} />
         <Life lite={lite} rain={!snow} />
-        {snow && <Christmas lite={lite} />}
+        {Decor && <Decor lite={lite} />}
         <Boards fonts={fonts} scale={lite ? 0.75 : 1} />
+        <Warmup onDone={start} />
         <Ready onReady={onReady} />
         <PerformanceMonitor
           flipflops={2}

@@ -1,5 +1,5 @@
 "use client";
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import Lenis from "lenis";
 import { ENTER, getVisit, setVisit, subscribeVisit, type ShopId } from "@/lib/visit";
 import { CHAPTERS, world } from "@/lib/world";
@@ -8,8 +8,10 @@ import { CHAPTERS, world } from "@/lib/world";
  * Convertit le défilement natif en index fractionnaire de chapitre.
  * Les ancres sont mesurées dans le DOM : le contenu peut donc avoir
  * des hauteurs variables sans désynchroniser la caméra.
+ * Tant que la rue charge (`locked`), le défilement attend.
  */
-export default function ScrollDriver() {
+export default function ScrollDriver({ locked }: { locked: boolean }) {
+  const scroller = useRef<Lenis | null>(null);
   useEffect(() => {
     const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
     world.reduced = reduced;
@@ -51,6 +53,7 @@ export default function ScrollDriver() {
 
     if (!reduced) {
       lenis = new Lenis({ lerp: 0.085, wheelMultiplier: 0.9 });
+      scroller.current = lenis;
       lenis.on("scroll", (l: Lenis) => update(l.scroll));
       const tick = (t: number) => {
         lenis?.raf(t);
@@ -119,12 +122,25 @@ export default function ScrollDriver() {
       document.removeEventListener("click", onClick);
       cancelAnimationFrame(raf);
       lenis?.destroy();
+      scroller.current = null;
       if (onScroll) removeEventListener("scroll", onScroll);
       removeEventListener("resize", measure);
       ro.disconnect();
       hero?.style.removeProperty("opacity");
     };
   }, []);
+
+  useEffect(() => {
+    if (!locked) return;
+    const lenis = scroller.current;
+    const hold = (e: KeyboardEvent) => ["ArrowDown", "ArrowUp", "PageDown", "PageUp", "Home", "End"].includes(e.key) && e.preventDefault();
+    lenis?.stop();
+    addEventListener("keydown", hold);
+    return () => {
+      lenis?.start();
+      removeEventListener("keydown", hold);
+    };
+  }, [locked]);
 
   return null;
 }
