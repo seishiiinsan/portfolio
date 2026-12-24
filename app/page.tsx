@@ -1,133 +1,117 @@
-import ThemeToggle from "@/components/ThemeToggle";
-import Reveal from "@/components/Reveal";
-import { profile, projects, services, education, experiences } from "@/lib/content";
+import ModeToggle from "@/components/ModeToggle";
+import WorldLayer from "@/components/WorldLayer";
+import { education, experiences, profile, projects, services } from "@/lib/content";
+
+// Le contenu est toujours présent dans le HTML. En mode 3D il devient invisible à l'écran
+// (mais lisible par les lecteurs d'écran et les moteurs) et la rue l'affiche sur ses enseignes ;
+// en mode texte, c'est la page elle-même.
+
+function Project({ id }: { id: string }) {
+  const p = projects.find((q) => q.title.toLowerCase().startsWith(id))!;
+  return (
+    <section id={id} className="chapter project" data-project={id}>
+      <div className="content">
+        <h2>{p.title}</h2>
+        <p className="meta">{p.role} · {p.year}</p>
+        <p>{p.description}</p>
+        <p className="tags">{p.tags.join(" · ")}</p>
+        {p.href && (
+          <a className="link" href={p.href} target="_blank" rel="noreferrer">Visiter {p.title}</a>
+        )}
+      </div>
+    </section>
+  );
+}
+
+function Timeline({ title, items }: { title: string; items: { title: string; place: string; period: string }[] }) {
+  return (
+    <div>
+      <h3>{title}</h3>
+      <ul>
+        {items.map((e) => (
+          <li key={e.title}>
+            <strong>{e.title}</strong>
+            <span>{[e.place, e.period].filter(Boolean).join(" · ")}</span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
 
 export default function Home() {
   return (
     <>
+      <WorldLayer />
+
       <header className="nav">
-        <a href="#top" className="brand">{profile.name}</a>
-        <nav className="nav-right">
-          <a className="pill" href="#projets">Projets</a>
-          <a className="pill" href="#parcours">Parcours</a>
-          <a className="pill" href="#contact">Contact</a>
-          <ThemeToggle />
+        <a href="#hero" className="brand">{profile.name}</a>
+        <nav aria-label="Navigation principale">
+          <a href="#sivat">Projets</a>
+          <a href="#parcours">Parcours</a>
+          <a href="#contact">Contact</a>
+          <ModeToggle />
         </nav>
       </header>
 
-      <main id="top">
-        <section className="hero">
-          <div className="glow" aria-hidden />
-          <p className="eyebrow">{profile.role} · {profile.city}</p>
-          <h1>{profile.tagline}</h1>
-          <p className="lead">{profile.availability}</p>
-          <a className="pill big" href={`mailto:${profile.email}`}>Discutons de votre projet</a>
-        </section>
-
-        <section id="projets" className="section">
-          <Reveal>
-            <h2 className="section-title">Projets</h2>
-          </Reveal>
-          <div className="cards">
-            {projects.map((p) => {
-              const Tag = p.href ? "a" : "div";
-              return (
-                <Reveal key={p.title}>
-                  <Tag className="card" {...(p.href ? { href: p.href, target: "_blank", rel: "noreferrer" } : {})}>
-                    <div className="card-visual" style={{ background: p.accent }}>
-                      <span>{p.title}</span>
-                    </div>
-                    <div className="card-body">
-                      <div className="card-head">
-                        <h3>{p.title}</h3>
-                        <span className="muted">{p.year}</span>
-                      </div>
-                      <p>{p.description}</p>
-                      <p className="muted small">{p.role}</p>
-                      <div className="tags">
-                        {p.tags.map((t) => (
-                          <span key={t} className="tag">{t}</span>
-                        ))}
-                      </div>
-                    </div>
-                  </Tag>
-                </Reveal>
-              );
-            })}
+      <main>
+        <section id="hero" className="chapter hero">
+          <div className="hero-text">
+            <h1><span className="hero-name">{profile.name}, {profile.role.toLowerCase().replace(" ia", " IA")}. </span>{profile.tagline}</h1>
+            <p className="hint">Faites défiler pour descendre la rue</p>
           </div>
         </section>
 
-        <section className="section about">
-          <Reveal>
-            <h2 className="big-text">{profile.about}</h2>
-            <p className="lead">{profile.goal}</p>
-          </Reveal>
+        <Project id="sivat" />
+        <Project id="onbo" />
+        <Project id="rinku" />
+
+        <section id="about" className="chapter">
+          <div className="content">
+            <h2>À propos</h2>
+            <p>{profile.about}</p>
+            <p>{profile.goal}</p>
+          </div>
         </section>
 
-        <section className="section">
-          <Reveal>
-            <h2 className="section-title">Ce que je fais</h2>
-          </Reveal>
-          <div className="grid">
-            {services.map((s) => (
-              <Reveal key={s.title}>
-                <div className="service">
+        <section id="services" className="chapter">
+          <div className="content">
+            <h2>Ce que je fais</h2>
+            <div className="columns">
+              {services.map((s) => (
+                <div key={s.title}>
                   <h3>{s.title}</h3>
                   <p>{s.text}</p>
-                  <div className="tags">
-                    {s.tools.map((t) => (
-                      <span key={t} className="tag">{t}</span>
-                    ))}
-                  </div>
+                  <p className="tags">{s.tools.join(" · ")}</p>
                 </div>
-              </Reveal>
-            ))}
+              ))}
+            </div>
           </div>
         </section>
 
-        <section id="parcours" className="section">
-          <Reveal>
-            <h2 className="section-title">Parcours</h2>
-          </Reveal>
-          <div className="two">
-            <Reveal>
-              <h3 className="list-title">Expériences</h3>
-              <ul className="list">
-                {experiences.map((e) => (
-                  <li key={e.title}>
-                    <div><strong>{e.title}</strong><span className="muted">{e.place}</span></div>
-                    <span className="muted">{e.period}</span>
-                  </li>
-                ))}
-              </ul>
-            </Reveal>
-            <Reveal>
-              <h3 className="list-title">Formation</h3>
-              <ul className="list">
-                {education.map((e) => (
-                  <li key={e.title}>
-                    <div><strong>{e.title}</strong></div>
-                    <span className="muted">{e.period}</span>
-                  </li>
-                ))}
-              </ul>
-            </Reveal>
+        <section id="parcours" className="chapter">
+          <div className="content">
+            <h2>Parcours</h2>
+            <div className="columns">
+              <Timeline title="Expériences" items={experiences} />
+              <Timeline title="Formation" items={education} />
+            </div>
+          </div>
+        </section>
+
+        <section id="contact" className="chapter contact">
+          <div className="content">
+            <h2>Prêt pour la suite ?</h2>
+            <p>{profile.availability}</p>
+          </div>
+          <div className="contact-links">
+            <a className="primary" href={`mailto:${profile.email}`}>{profile.email}</a>
+            {profile.links.map((l) => (
+              <a key={l.href} href={l.href} target="_blank" rel="noreferrer">{l.label}</a>
+            ))}
           </div>
         </section>
       </main>
-
-      <footer id="contact" className="footer">
-        <Reveal>
-          <h2 className="big-text">Prêt pour la suite ?</h2>
-          <a className="mail" href={`mailto:${profile.email}`}>{profile.email}</a>
-          <div className="links">
-            {profile.links.map((l) => (
-              <a key={l.href} className="pill" href={l.href} target="_blank" rel="noreferrer">{l.label}</a>
-            ))}
-          </div>
-          <p className="muted small">© {new Date().getFullYear()} {profile.name} · {profile.city}</p>
-        </Reveal>
-      </footer>
     </>
   );
 }

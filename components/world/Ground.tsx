@@ -1,0 +1,185 @@
+"use client";
+import { useFrame, useLoader, useThree } from "@react-three/fiber";
+import { useEffect, useMemo } from "react";
+import * as THREE from "three";
+import { BAKED_GAIN } from "./materials";
+
+const vert = /* glsl */ `
+#include <common>
+#include <fog_pars_vertex>
+varying vec2 vUvStreet;
+varying vec3 vWorld;
+varying vec4 vRefl;
+uniform mat4 reflMatrix;
+void main() {
+  vUvStreet = uv;
+  vec4 w = modelMatrix * vec4( position, 1.0 );
+  vWorld = w.xyz;
+  vRefl = reflMatrix * w;
+  vec4 mvPosition = viewMatrix * w;
+  gl_Position = projectionMatrix * mvPosition;
+  #include <fog_vertex>
+}`;
+
+const frag = /* glsl */ `
+#include <common>
+#include <fog_pars_fragment>
+varying vec2 vUvStreet;
+varying vec3 vWorld;
+varying vec4 vRefl;
+uniform sampler2D tDiffuse, tNormal, tArm, tMask, tLight, tRefl;
+uniform float time;
+
+vec3 refl( vec2 uv, float lod ) { return min( textureLod( tRefl, uv, lod ).rgb, vec3( 14.0 ) ); }
+
+void main() {
+  vec2 st = vWorld.xz / 2.3;
+  vec3 mask = texture2D( tMask, vUvStreet ).rgb;
+  vec3 light = texture2D( tLight, vUvStreet ).rgb;
+  light = light * light * ${(4 * BAKED_GAIN).toFixed(2)};
+  vec3 arm = texture2D( tArm, st ).rgb;
+  vec3 albedo = texture2D( tDiffuse, st ).rgb * 0.62;
+  // Variation à grande échelle, pour casser la répétition.
+  albedo *= 0.75 + 0.5 * texture2D( tArm, st * 0.13 ).g;
+  albedo *= mix( 0.35, 1.7, mask.b );
+  float paint = mask.r * ( 0.55 + 0.45 * arm.r );
+  albedo = mix( albedo, vec3( 0.5, 0.5, 0.47 ), paint * 0.85 );
+
+  float puddle = smoothstep( 0.12, 0.62, mask.g + ( 0.5 - arm.r ) * 0.25 );
+  vec3 toCam = cameraPosition - vWorld;
+  float dist = length( toCam );
+  vec3 V = toCam / dist;
+
+  vec2 n = ( texture2D( tNormal, st ).xy * 2.0 - 1.0 ) * ( 1.0 - puddle ) * 0.55;
+  // Frémissement discret de l'eau.
+  n += puddle * 0.006 * vec2( sin( vWorld.x * 9.0 + time * 1.3 + sin( vWorld.z * 7.0 ) ), cos( vWorld.z * 11.0 - time * 1.1 ) );
+  vec3 N = normalize( vec3( n.x, 1.0, -n.y ) );
+  float cosT = saturate( dot( N, V ) );
+  float rough = mix( 0.3 + 0.35 * arm.g, 0.02, puddle );
+  float F = 0.028 + 0.972 * pow( 1.0 - cosT, 5.0 );
+  F *= mix( 0.62, 1.0, puddle );
+
+  // Une surface rugueuse étire les reflets vers l'observateur : on moyenne une
+  // colonne d'échantillons pris dans les mipmaps du rendu miroir.
+  vec2 uv = vRefl.xy / vRefl.w + n * vec2( 0.055, 0.12 ) * mix( 1.0, 0.35, saturate( dist / 30.0 ) );
+  vec3 r = vec3( 0.0 );
+  float sum = 0.0;
+  float spread = rough * 0.34;
+  float lod = rough * 7.5;
+  for ( int i = -4; i <= 4; i ++ ) {
+    float k = float( i ) / 4.0;
+    float g = exp( -2.2 * k * k );
+    r += refl( clamp( uv + vec2( 0.0, k * spread ), 0.002, 0.998 ), lod ) * g;
+    sum += g;
+  }
+  r /= sum;
+
+  // Asphalte mouillé : diffus assombri, sauf la peinture.
+  vec3 col = albedo * light * mix( 1.0, 0.42, puddle ) * arm.r * ( 1.0 - F ) + r * F * 1.25;
+  if ( ! ( dot( col, vec3( 1.0 ) ) < 1.0e4 ) ) col = vec3( 0.0 );
+  gl_FragColor = vec4( col, 1.0 );
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
+  #include <fog_fragment>
+}`;
+
+const BASE = "/world/";
+
+/** Chaussée mouillée : la scène est rendue une seconde fois en miroir, puis floutée selon l'humidité. */
+export default function Ground({ source, scale }: { source: THREE.Mesh; scale: number }) {
+  const { gl, scene, size, viewport } = useThree();
+  const [diffuse, normal, arm, mask, light] = useLoader(THREE.TextureLoader, [
+    `${BASE}asphalt-diffuse.webp`, `${BASE}asphalt-normal.webp`, `${BASE}asphalt-arm.webp`, `${BASE}ground-mask.webp`, `${BASE}ground-light.webp`,
+  ]);
+
+  const target = useMemo(
+    () =>
+      new THREE.WebGLRenderTarget(16, 16, {
+        type: THREE.HalfFloatType,
+        generateMipmaps: true,
+        minFilter: THREE.LinearMipmapLinearFilter,
+        magFilter: THREE.LinearFilter,
+      }),
+    [],
+  );
+  const mirror = useMemo(() => new THREE.PerspectiveCamera(), []);
+
+  const mesh = useMemo(() => {
+    diffuse.colorSpace = THREE.SRGBColorSpace;
+    for (const t of [diffuse, normal, arm]) {
+      t.wrapS = t.wrapT = THREE.RepeatWrapping;
+      t.anisotropy = 12;
+    }
+    for (const t of [mask, light]) {
+      t.flipY = false;
+      t.colorSpace = THREE.NoColorSpace;
+      t.anisotropy = 12;
+    }
+    for (const t of [diffuse, normal, arm, mask, light]) t.needsUpdate = true;
+    const m = new THREE.ShaderMaterial({
+      vertexShader: vert,
+      fragmentShader: frag,
+      fog: true,
+      uniforms: THREE.UniformsUtils.merge([
+        THREE.UniformsLib.fog,
+        { tDiffuse: { value: null }, tNormal: { value: null }, tArm: { value: null }, tMask: { value: null }, tLight: { value: null }, tRefl: { value: null }, reflMatrix: { value: new THREE.Matrix4() }, time: { value: 0 } },
+      ]),
+    });
+    Object.assign(m.uniforms.tDiffuse, { value: diffuse });
+    Object.assign(m.uniforms.tNormal, { value: normal });
+    Object.assign(m.uniforms.tArm, { value: arm });
+    Object.assign(m.uniforms.tMask, { value: mask });
+    Object.assign(m.uniforms.tLight, { value: light });
+    Object.assign(m.uniforms.tRefl, { value: target.texture });
+    const g = new THREE.Mesh(source.geometry, m);
+    // La géométrie quantifiée porte sa mise à l'échelle dans la matrice du nœud.
+    source.updateWorldMatrix(true, false);
+    g.matrixAutoUpdate = false;
+    g.matrix.copy(source.matrixWorld);
+    return g;
+  }, [source, diffuse, normal, arm, mask, light, target]);
+
+  useEffect(() => {
+    const k = viewport.dpr * scale;
+    target.setSize(Math.max(64, Math.round(size.width * k)), Math.max(64, Math.round(size.height * k)));
+  }, [size, viewport.dpr, scale, target]);
+  useEffect(() => () => target.dispose(), [target]);
+
+  useFrame(({ camera, clock }) => {
+    const cam = camera as THREE.PerspectiveCamera;
+    cam.updateMatrixWorld();
+    // Caméra symétrique par rapport au plan y = 0.
+    const p = cam.position;
+    const d = cam.getWorldDirection(new THREE.Vector3());
+    mirror.position.set(p.x, -p.y, p.z);
+    mirror.up.set(0, 1, 0);
+    mirror.lookAt(p.x + d.x, -p.y - d.y, p.z + d.z);
+    mirror.near = cam.near;
+    mirror.far = cam.far;
+    mirror.projectionMatrix.copy(cam.projectionMatrix);
+    mirror.projectionMatrixInverse.copy(cam.projectionMatrixInverse);
+    mirror.updateMatrixWorld();
+    const u = (mesh.material as THREE.ShaderMaterial).uniforms;
+    u.time.value = clock.elapsedTime;
+    // Point (x,0,z) vu par la caméra miroir : même x à l'écran, y inversé.
+    u.reflMatrix.value
+      .set(0.5, 0, 0, 0.5, 0, 0.5, 0, 0.5, 0, 0, 0.5, 0.5, 0, 0, 0, 1)
+      .multiply(mirror.projectionMatrix)
+      .multiply(mirror.matrixWorldInverse);
+
+    mesh.visible = false;
+    const under = scene.getObjectByName("concrete_dark");
+    if (under) under.visible = false;
+    const prev = gl.getRenderTarget();
+    const auto = gl.autoClear;
+    gl.autoClear = true;
+    gl.setRenderTarget(target);
+    gl.render(scene, mirror);
+    gl.setRenderTarget(prev);
+    gl.autoClear = auto;
+    mesh.visible = true;
+    if (under) under.visible = true;
+  });
+
+  return <primitive object={mesh} />;
+}
