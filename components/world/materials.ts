@@ -8,10 +8,13 @@ export const DETAIL_LAYER = 1;
 
 /** Luminance visible des surfaces émissives (celle de la cuisson est réglée dans build.py). */
 const GLOW: Record<string, number> = {
-  sign: 1.55, window: 1.05, lantern: 2.1, tube: 4.5, tube_warm: 4.2, lamp: 9, tower: 0.42, neon_pink: 1, beacon: 4,
+  sign: 1.55, window: 1.05, lantern: 2.1, tube: 4.5, tube_warm: 4.2, lamp: 9, tower: 0.42, neon_pink: 1, beacon: 4, bulb: 5, spot: 7,
 };
+/** Matériaux du garni des boutiques (shops.glb). */
+const SHOP = new Set(["scan", "scan_leaf", "books", "paper", "vinyl", "soil", "terracotta", "backdrop"]);
 const GLOW_COLOR: Record<string, [number, number, number]> = {
   tube: [0.9, 0.96, 1], tube_warm: [1, 0.72, 0.42], lamp: [1, 0.86, 0.66], neon_pink: [5.5, 0.9, 1.9], beacon: [1, 0.06, 0.04], lantern: [1, 0.72, 0.52],
+  bulb: [1, 0.74, 0.46], spot: [1, 0.86, 0.68],
 };
 
 /**
@@ -33,13 +36,20 @@ function bakedLighting(m: THREE.MeshStandardMaterial) {
         /* glsl */ `
         vec3 baked = vColor.rgb * vColor.rgb * ${(BAKED_RANGE * BAKED_GAIN).toFixed(2)};
         // Relief : la lumière vient surtout du milieu de la rue, à hauteur d'enseigne.
-        vec3 toStreet = normalize( vec3( 5.0 * sin( -vStreet.z / 24.0 ), 3.2, vStreet.z ) - vStreet + vec3( 0.0, 0.0, 1.5 ) );
+        float axis = 5.0 * sin( -vStreet.z / 24.0 );
+        vec3 toStreet = normalize( vec3( axis, 3.2, vStreet.z ) - vStreet + vec3( 0.0, 0.0, 1.5 ) );
+        // Dans les boutiques, elle tombe du plafond ; on y tasse les hautes lumières, sinon les murs clairs saturent.
+        float indoor = step( 4.05, abs( vStreet.x - axis ) ) * step( vStreet.y, 2.74 );
+        toStreet = normalize( mix( toStreet, vec3( 0.0, 1.0, 0.0 ), 0.7 * indoor ) );
+        baked *= mix( 1.0, 0.88 / ( 1.0 + 1.25 * dot( baked, vec3( 0.3333 ) ) ), indoor );
         vec3 L = normalize( ( viewMatrix * vec4( toStreet, 0.0 ) ).xyz );
-        float relief = clamp( 1.0 + 1.5 * ( dot( normal, L ) - dot( nonPerturbedNormal, L ) ), 0.25, 1.9 );
+        float relief = clamp( 1.0 + mix( 1.5, 0.5, indoor ) * ( dot( normal, L ) - dot( nonPerturbedNormal, L ) ), 0.25, 1.9 );
         irradiance += baked * relief * PI;
         float lit = clamp( dot( baked, vec3( 0.4 ) ) * 3.0 + 0.12, 0.0, 1.0 );
         #if defined( USE_ENVMAP ) && defined( ENVMAP_TYPE_PMREM )
-          radiance += getIBLRadiance( geometryViewDir, geometryNormal, material.roughness ) * lit;
+          vec3 env = getIBLRadiance( geometryViewDir, geometryNormal, material.roughness ) * lit;
+          // L'environnement est celui de la rue : dans une boutique, on n'en garde que des reflets discrets.
+          radiance += mix( env, min( env, vec3( 0.12 ) ), indoor );
         #endif
         `,
       );
@@ -61,6 +71,7 @@ function sanitized(m: THREE.MeshStandardMaterial) {
 export function prepareStreet(root: THREE.Object3D, anisotropy: number) {
   if (root.userData.prepared) return; // le GLB est mis en cache entre deux montages
   root.userData.prepared = true;
+  const done = new Set<THREE.Material>(); // un matériau sert à plusieurs morceaux de rue
   root.traverse((o) => {
     const mesh = o as THREE.Mesh;
     if (!mesh.isMesh) return;
@@ -77,22 +88,23 @@ export function prepareStreet(root: THREE.Object3D, anisotropy: number) {
     } else if (name in GLOW) {
       const c = GLOW_COLOR[name] ?? [1, 1, 1];
       mesh.material = new THREE.MeshBasicMaterial({ name, map: src.map, color: new THREE.Color(...c).multiplyScalar(GLOW[name]) });
-    } else if (name === "glass") {
-      mesh.material = sanitized(new THREE.MeshStandardMaterial({ name, color: 0x0b0e12, roughness: 0.03, transparent: true, opacity: 0.16, depthWrite: false, envMapIntensity: 1.6 }));
-      mesh.renderOrder = 2;
     } else if (name === "chrome") {
       src.roughness = 0.04;
       sanitized(src);
-    } else {
+    } else if (!done.has(src)) {
+      done.add(src);
       if (name === "vending") src.emissiveIntensity = 1.25;
       if (src.normalMap) src.normalScale.setScalar(1.25);
       if (src.aoMap) src.aoMapIntensity = 0.9;
-      // Tout est humide : un peu plus lisse que la matière sèche.
-      src.roughness *= src.map ? 0.82 : 1;
+      // Dehors, tout est humide : un peu plus lisse que la matière sèche.
+      if (src.map && !SHOP.has(name)) src.roughness *= 0.82;
+      if (name === "scan") src.metalness = 0.3; // sans reflet fidèle de la pièce, un métal pur paraîtrait noir
+      if (name === "vinyl") src.depthWrite = false;
       src.vertexColors = true;
       bakedLighting(src);
     }
     mesh.matrixAutoUpdate = false;
-    if (name.startsWith("prop:") || name === "cable" || name === "rubber" || name === "bike") mesh.layers.set(DETAIL_LAYER);
+    if (name === "vinyl") mesh.renderOrder = 1; // avant la vitre qui le recouvre
+    if (name.startsWith("prop:") || SHOP.has(name) || name === "cable" || name === "rubber" || name === "bike") mesh.layers.set(DETAIL_LAYER);
   });
 }

@@ -6,15 +6,18 @@ La rue est modélisée en Python, son éclairage est calculé une fois pour tout
 python3.13 -m venv /tmp/rue/venv && /tmp/rue/venv/bin/pip install bpy==5.3.1 numpy pillow
 PY=/tmp/rue/venv/bin/python
 $PY fetch.py /tmp/rue        # modèles, matières et ciel (Poly Haven, CC0), polices (OFL)
-$PY textures.py /tmp/rue     # enseignes, fenêtres, distributeurs, marquages au sol
-$PY build.py /tmp/rue        # modélisation et calcul de lumière, 5 à 10 min sur 4 cœurs
+$PY textures.py /tmp/rue     # enseignes, fenêtres, distributeurs, livres, lettrages, marquages au sol
+$PY atlas.py /tmp/rue        # textures des objets de vitrine réunies en un atlas
+$PY build.py /tmp/rue        # modélisation et calcul de lumière, 15 min environ sur 4 cœurs
 $PY export.py /tmp/rue ../../public/world
 ./optimize.sh /tmp/rue ../../public/world
 ```
 
-`$PY build.py /tmp/rue --preview -9.5 27` rend seulement des aperçus aux positions données.
+`$PY build.py /tmp/rue --preview -9.5 27` rend seulement des aperçus aux positions données ; `--front 1 8` rend de face les vitrines de ces numéros (ordre de `panes` dans `lib/street.json`). `--only scan` recuit seulement les objets scannés, `--reflections` seulement les reflets des vitres.
 
 - `street.py` : la composition. Immeubles, boutiques, mobilier et emplacement des panneaux.
+- `shops.py` : l'intérieur des boutiques, un thème par enseigne ; `shops_models.py` liste les objets scannés.
 - `build.py` : matières, intensité des lumières, ciel, cuisson.
+- Deux fichiers sortent de l'export : `street.glb` (la rue, chargée d'abord) et `shops.glb` (le garni des boutiques, chargé ensuite). `panes.webp` contient ce que chaque vitre reflète.
 - Le **texte** des panneaux n'est pas ici : il est dessiné dans le navigateur à partir de `lib/content.ts`.
 - La courbe de la rue est aussi décrite dans `lib/street.ts` : les deux doivent rester identiques.

@@ -1,13 +1,28 @@
 #!/bin/sh
-# Compresse la rue : usage ./optimize.sh <dossier de travail> <public/world>
+# Compresse la rue et le garni des boutiques : usage ./optimize.sh <dossier de travail> <public/world>
 set -e
 T="${GLTF_TRANSFORM:-npx --yes @gltf-transform/cli@4}"
 O="$1/out"
-$T webp "$O/street.glb" "$O/a.glb" --quality 80
-$T meshopt "$O/a.glb" "$2/street.glb" --level medium --quantize-position 16
-# Version mobile : textures deux fois plus petites.
-$T resize "$O/street.glb" "$O/b.glb" --width 512 --height 512
-$T webp "$O/b.glb" "$O/b.glb" --quality 74
-$T meshopt "$O/b.glb" "$2/street-lite.glb" --level medium --quantize-position 16
-rm "$O/a.glb" "$O/b.glb"
+
+# simplifie un fichier : source, cible, part gardée, écart toléré
+thin() {
+  $T weld "$1" "$2"
+  $T simplify "$2" "$2" --ratio "$3" --error "$4"
+}
+
+# fichier, niveau meshopt, bits de position, taille des textures mobiles
+pack() {
+  $T webp "$O/$1.glb" "$O/$1-a.glb" --quality 80
+  [ "$1" != shops ] || thin "$O/$1-a.glb" "$O/$1-a.glb" 0.5 0.0002
+  $T meshopt "$O/$1-a.glb" "$2/$1.glb" --level "$3" --quantize-position "$4"
+  # Version mobile : textures réduites.
+  $T resize "$O/$1.glb" "$O/$1-b.glb" --width "$5" --height "$5"
+  $T webp "$O/$1-b.glb" "$O/$1-b.glb" --quality 74
+  [ "$1" != shops ] || thin "$O/$1-b.glb" "$O/$1-b.glb" 0.3 0.0006
+  $T meshopt "$O/$1-b.glb" "$2/$1-lite.glb" --level "$3" --quantize-position "$4"
+  rm "$O/$1-a.glb" "$O/$1-b.glb"
+}
+pack street "$2" medium 16 512 &
+pack shops "$2" high 14 1536
+wait
 ls -la "$2"
