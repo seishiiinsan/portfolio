@@ -20,8 +20,9 @@ import { linkFor, panelTexture, type Fonts } from "./panels";
 import { AWAKE, powerAt, pulse } from "./pulse";
 
 /** Décor de chaque fête, chargé seulement pendant celle-ci (dates dans lib/season.ts). */
-const DECOR: Record<SeasonId, ComponentType<{ lite: boolean }>> = {
-  noel: lazy(() => import("./Christmas")),
+const DECOR: Record<SeasonId, { Decor: ComponentType<{ lite: boolean }>; weather: "neige" | "sec" | "pluie" }> = {
+  "nouvel-an": { Decor: lazy(() => import("./NewYear")), weather: "sec" },
+  noel: { Decor: lazy(() => import("./Christmas")), weather: "neige" },
 };
 
 const FOG = "#4a4266";
@@ -76,13 +77,13 @@ function Surroundings() {
     return new THREE.ShaderMaterial({
       side: THREE.BackSide,
       depthWrite: false,
-      uniforms: { tSky: { value: sky }, haze: { value: new THREE.Color(FOG) } },
+      uniforms: { tSky: { value: sky }, uSky: pulse.sky, uFlash: pulse.flash, haze: { value: new THREE.Color(FOG) } },
       vertexShader: `varying vec3 d; void main(){ d = position; vec4 p = projectionMatrix * mat4( mat3( viewMatrix ) ) * vec4( position, 1.0 ); gl_Position = p.xyww; }`,
-      fragmentShader: `varying vec3 d; uniform sampler2D tSky; uniform vec3 haze;
+      fragmentShader: `varying vec3 d; uniform sampler2D tSky; uniform vec3 haze, uFlash; uniform float uSky;
         void main(){ vec3 n = normalize( d ); float h = max( n.y, 0.0 );
         vec2 uv = vec2( atan( -n.z, n.x ) / 6.2831853 + 0.5, asin( h ) / 1.5707963 );
         vec3 c = texture2D( tSky, uv ).rgb; c = c * c * 4.0; c *= 0.95 / ( 1.0 + 1.1 * dot( c, vec3( 0.3, 0.5, 0.2 ) ) );
-        c = mix( haze * 1.2, c, smoothstep( 0.0, 0.16, h ) );
+        c = mix( haze * 1.2, c, smoothstep( 0.0, 0.16, h ) ) * uSky + uFlash * 0.12;
         gl_FragColor = vec4( c, 1.0 );
         #include <tonemapping_fragment>
         #include <colorspace_fragment>
@@ -377,13 +378,14 @@ function Ready({ onReady }: { onReady: () => void }) {
 export default function World({ lite, fonts, onReady }: { lite: boolean; fonts: Fonts; onReady: () => void }) {
   const [dpr, setDpr] = useState(() => Math.min(window.devicePixelRatio, lite ? 1.5 : 1.75));
   const [effects, setEffects] = useState(!lite);
-  const [season] = useState(() => {
+  const [{ Decor, weather }] = useState(() => {
     const id = getSeason();
-    pulse.snow.value = id === "noel" ? 1 : 0;
-    return id;
+    const season = id ? DECOR[id] : { Decor: null, weather: "pluie" };
+    pulse.sky.value = id === "nouvel-an" ? 0.16 : 1;
+    pulse.snow.value = season.weather === "neige" ? 1 : 0;
+    return season;
   });
-  const snow = season === "noel";
-  const Decor = season && DECOR[season];
+  const rain = weather === "pluie";
   const [lens, setLens] = useState(!lite);
   const focus = useRef<DepthOfFieldEffect>(null);
   const [warmed, setWarmed] = useState(false);
@@ -413,8 +415,8 @@ export default function World({ lite, fonts, onReady }: { lite: boolean; fonts: 
         <Pulse />
         <Surroundings />
         <Panels fonts={fonts} scale={lite ? 0.75 : 1} />
-        <Street url={lite ? "/world/street-lite.glb" : "/world/street.glb"} shops={lite ? "/world/shops-lite.glb" : "/world/shops.glb"} reflection={lite ? 0.35 : 0.5} rain={world.reduced || snow ? 0 : 1} />
-        <Life lite={lite} rain={!snow} />
+        <Street url={lite ? "/world/street-lite.glb" : "/world/street.glb"} shops={lite ? "/world/shops-lite.glb" : "/world/shops.glb"} reflection={lite ? 0.35 : 0.5} rain={world.reduced || !rain ? 0 : 1} />
+        <Life lite={lite} rain={rain} dry={weather === "sec"} />
         {Decor && <Decor lite={lite} />}
         <Boards fonts={fonts} scale={lite ? 0.75 : 1} />
         <Warmup onDone={start} />

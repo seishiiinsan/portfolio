@@ -2,13 +2,16 @@
  * Les fêtes de la rue. Pour en ajouter une :
  *  1. une ligne ici, avec ses dates (mois, jour) à l'heure du visiteur, bornes incluses ;
  *     ou, pour une fête mobile, un nombre de jours autour du dimanche de Pâques ;
- *  2. son décor dans components/world/World.tsx (DECOR), chargé seulement à ce moment-là ;
+ *  2. son décor et son temps dans components/world/World.tsx (DECOR), chargé seulement à ce moment-là ;
  *  3. son écran de chargement dans app/globals.css ([data-season="…"] .loader).
  * Quand deux fêtes se chevauchent, la première de la liste l'emporte.
  */
 type Season = { id: string } & ({ from: [number, number]; to: [number, number] } | { easter: [number, number] });
 
-const SEASONS = [{ id: "noel", from: [12, 1], to: [1, 6] }] as const satisfies readonly Season[];
+const SEASONS = [
+  { id: "nouvel-an", from: [12, 31], to: [1, 1] },
+  { id: "noel", from: [12, 1], to: [1, 6] },
+] as const satisfies readonly Season[];
 
 export type SeasonId = (typeof SEASONS)[number]["id"];
 

@@ -54,7 +54,7 @@ void main() {
   vec2 st = vWorld.xz / 2.3;
   vec3 mask = texture2D( tMask, vUvStreet ).rgb;
   vec3 light = texture2D( tLight, vUvStreet ).rgb;
-  light = light * light * ${(4 * BAKED_GAIN).toFixed(2)} * dawn( vWorld.z );
+  light = light * light * ${(4 * BAKED_GAIN).toFixed(2)} * dawn( vWorld.z ) + uFlash * 0.7;
   vec3 arm = texture2D( tArm, st ).rgb;
   vec3 albedo = texture2D( tDiffuse, st ).rgb * 0.62;
   // Variation à grande échelle, pour casser la répétition.
@@ -158,6 +158,7 @@ export default function Ground({ source, scale, rain }: { source: THREE.Mesh; sc
     });
     m.uniforms.uTime = pulse.time;
     m.uniforms.uWake = pulse.wake;
+    m.uniforms.uFlash = pulse.flash;
     m.uniforms.uSnow = pulse.snow;
     m.uniforms.uRain = { value: rain };
     Object.assign(m.uniforms.tDiffuse, { value: diffuse });
