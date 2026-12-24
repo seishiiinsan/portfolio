@@ -22,8 +22,15 @@ exec(src[src.index("RANGE = ") : src.index("def log")], ns)
 PBR, PLAIN, IMAGED, RANGE = (ns[k] for k in ("PBR", "PLAIN", "IMAGED", "RANGE"))
 SHOP = ns["SHOP"]
 
-npz = np.load(OUT / "street.npz")
-names = sorted({k.split("|")[0] for k in npz.files})
+npz = dict(np.load(OUT / "street.npz"))
+# Les rideaux d'entrée (noren) ont leur propre matériau : le site les fait bouger.
+tri = lambda a: a.reshape(-1, 3, a.shape[1])
+P, U = tri(npz["misc|p"]), tri(npz["misc|u"])
+cloth = np.repeat((U[:, :, 1].min(1) > 0.75) & (P[:, :, 2].min(1) > 1.49) & (P[:, :, 2].max(1) < 2.16), 3)
+for k in [k for k in npz if k.startswith("misc|")]:
+    npz["noren|" + k[5:]], npz[k] = npz[k][cloth], npz[k][~cloth]
+IMAGED["noren"] = IMAGED["misc"]
+names = sorted({k.split("|")[0] for k in npz})
 CHUNK = 28.0  # longueur de rue par morceau : la carte graphique saute ceux hors champ
 
 
@@ -145,7 +152,7 @@ def write_glb(file, names, split=False):
     views, accs, images, textures, materials, meshes, nodes, seen = [], [], [], [], [], [], [], {}
     for name in names:
         P, N, U = (npz[f"{name}|{c}"] for c in "pnu")
-        C = npz[f"{name}|c"] if f"{name}|c" in npz.files else None
+        C = npz[f"{name}|c"] if f"{name}|c" in npz else None
         if name.startswith("scan"):
             C = unbury(P, C)
         materials.append(pbr_material(name))

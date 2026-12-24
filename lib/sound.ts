@@ -1,0 +1,324 @@
+import { curveX, panes } from "./street";
+import { world } from "./world";
+
+// L'ambiance sonore est entièrement synthétisée : rien à télécharger.
+// Elle ne démarre qu'à la demande et suit la position du visiteur dans la rue.
+
+const RATE = 22050;
+
+/** Bruit blanc reproductible. */
+function noise(length: number, seed: number) {
+  const out = new Float32Array(length);
+  let a = seed;
+  for (let i = 0; i < length; i++) {
+    a = (Math.imul(a, 1664525) + 1013904223) | 0;
+    out[i] = a / 2147483648;
+  }
+  return out;
+}
+
+/** Raccorde la fin au début, pour une boucle sans clic. */
+function seamless(x: Float32Array, fade: number) {
+  const n = x.length - fade;
+  const out = x.slice(0, n);
+  for (let i = 0; i < fade; i++) {
+    const t = i / fade;
+    out[i] = x[i] * Math.sqrt(t) + x[n + i] * Math.sqrt(1 - t);
+  }
+  return out;
+}
+
+function buffer(ctx: BaseAudioContext, channels: Float32Array[], rate = RATE) {
+  const b = ctx.createBuffer(channels.length, channels[0].length, rate);
+  channels.forEach((c, i) => b.getChannelData(i).set(c));
+  return b;
+}
+
+/** Averse légère : un souffle, et des milliers d'impacts minuscules. */
+function rain(ctx: BaseAudioContext) {
+  const make = (seed: number) => {
+    const n = RATE * 7;
+    const w = noise(n, seed);
+    const r = noise(n, seed + 99);
+    const x = new Float32Array(n);
+    let low = 0;
+    let env = 0;
+    for (let i = 0; i < n; i++) {
+      low += 0.35 * (w[i] - low);
+      if (r[i] > 0.9965) env = Math.max(env, 0.25 + 0.75 * Math.abs(w[(i * 7) % n]) ** 3);
+      env *= 0.985;
+      x[i] = (w[i] - low) * 0.1 + w[i] * env * 0.34;
+    }
+    return seamless(x, RATE);
+  };
+  return buffer(ctx, [make(11), make(47)]);
+}
+
+/** Rumeur de la ville : trafic lointain, très grave, qui enfle et retombe. */
+function city(ctx: BaseAudioContext) {
+  const make = (seed: number) => {
+    const n = RATE * 21;
+    const w = noise(n, seed);
+    const x = new Float32Array(n);
+    let a = 0;
+    let b = 0;
+    let c = 0;
+    for (let i = 0; i < n; i++) {
+      a += 0.02 * (w[i] - a);
+      b += 0.05 * (a - b);
+      c += 0.09 * (w[i] - c);
+      const t = i / RATE;
+      const swell = 0.6 + 0.4 * Math.sin((t * 2 * Math.PI) / 20 + seed);
+      const car = Math.exp(-(((t - 7 - (seed % 3)) / 1.8) ** 2)) + 0.7 * Math.exp(-(((t - 15) / 2.4) ** 2));
+      x[i] = b * 9 * swell + (c - a) * 0.22 * car;
+    }
+    return seamless(x, RATE);
+  };
+  return buffer(ctx, [make(5), make(23)]);
+}
+
+const hz = (midi: number) => 440 * 2 ** ((midi - 69) / 12);
+
+/** Instruments simples ; le mur de la boutique étouffera le reste. */
+type Note = { at: number; midi: number; long: number; gain: number; voice: "pluck" | "keys" | "bass" | "brush" | "pad" };
+
+function perform(notes: Note[], seconds: number) {
+  const n = Math.round(seconds * RATE);
+  const x = new Float32Array(n);
+  const hiss = noise(RATE, 77);
+  for (const { at, midi, long, gain, voice } of notes) {
+    const f = hz(midi);
+    const start = Math.round(at * RATE);
+    const len = Math.round((long + 0.6) * RATE);
+    // Corde pincée (Karplus-Strong).
+    const line = new Float32Array(Math.max(2, Math.round(RATE / f)));
+    if (voice === "pluck") for (let i = 0; i < line.length; i++) line[i] = hiss[(i * 3 + start) % RATE];
+    let k = 0;
+    for (let i = 0; i < len; i++) {
+      const t = i / RATE;
+      const end = Math.min(1, Math.max(0, (long + 0.6 - t) / 0.5));
+      let y = 0;
+      if (voice === "pluck") {
+        const next = (k + 1) % line.length;
+        y = line[k];
+        line[k] = 0.5 * (line[k] + line[next]) * 0.9965;
+        k = next;
+      } else if (voice === "keys") {
+        // Piano électrique : modulation de fréquence qui s'éteint vite.
+        y = Math.sin(2 * Math.PI * f * t + 1.1 * Math.exp(-t * 5) * Math.sin(2 * Math.PI * f * 2 * t)) * Math.exp(-t * 1.5) * Math.min(1, t * 200) * (1 + 0.12 * Math.sin(t * 30));
+      } else if (voice === "bass") {
+        y = (Math.sin(2 * Math.PI * f * t) + 0.35 * Math.sin(4 * Math.PI * f * t)) * Math.exp(-t * 2.4) * Math.min(1, t * 120);
+      } else if (voice === "pad") {
+        y = (Math.sin(2 * Math.PI * f * t) + 0.5 * Math.sin(2 * Math.PI * f * 1.004 * t) + 0.2 * Math.sin(4 * Math.PI * f * t)) * Math.min(1, t * 1.4);
+      } else {
+        y = hiss[i % RATE] * Math.exp(-t * 26);
+      }
+      // Ce qui dépasse la fin revient au début : la boucle reste continue.
+      x[(start + i) % n] += y * gain * end;
+    }
+  }
+  return x;
+}
+
+/** Trois ambiances de boutique, chacune en boucle. */
+const TUNES = {
+  /** Izakaya : cordes pincées sur une gamme pentatonique japonaise. */
+  izakaya() {
+    const beat = 0.42;
+    const line = [74, 0, 77, 79, 81, 0, 79, 77, 74, 0, 72, 69, 67, 0, 69, 0, 74, 77, 79, 0, 84, 81, 79, 0, 81, 0, 79, 77, 74, 0, 69, 0];
+    const notes: Note[] = [];
+    line.forEach((m, i) => m && notes.push({ at: i * beat + (i % 2) * 0.03, midi: m - 5, long: 1.3, gain: 0.5, voice: "pluck" }));
+    [50, 50, 48, 45, 50, 53, 48, 50].forEach((m, i) => notes.push({ at: i * 4 * beat, midi: m - 5, long: 1.4, gain: 0.5, voice: "bass" }, { at: (i * 4 + 2) * beat, midi: 60, long: 0.1, gain: 0.12, voice: "brush" }));
+    return perform(notes, line.length * beat);
+  },
+  /** Café : accords de jazz au piano électrique, contrebasse et balais. */
+  cafe() {
+    const beat = 0.6;
+    const chords = [[50, 65, 69, 72, 76], [55, 65, 69, 71, 76], [48, 64, 67, 71, 74], [45, 61, 67, 70, 76]];
+    const notes: Note[] = [];
+    chords.forEach(([root, ...tones], bar) => {
+      const at = bar * 4 * beat;
+      for (const [k, g] of [[0, 0.17], [1.66, 0.11], [3, 0.08]]) tones.forEach((m, i) => notes.push({ at: at + k * beat + i * 0.012, midi: m, long: 1.2, gain: g, voice: "keys" }));
+      [0, 7, 10, 4].forEach((d, i) => notes.push({ at: at + i * beat, midi: root - 12 + d, long: 0.45, gain: 0.5, voice: "bass" }));
+      for (let i = 0; i < 4; i++) {
+        notes.push({ at: at + i * beat, midi: 60, long: 0.1, gain: i % 2 ? 0.2 : 0.09, voice: "brush" });
+        if (i % 2) notes.push({ at: at + (i + 0.66) * beat, midi: 60, long: 0.05, gain: 0.08, voice: "brush" });
+      }
+    });
+    [[0.5, 79], [1, 76], [2.66, 74], [5, 76], [5.66, 74], [6.5, 71], [9, 74], [9.66, 76], [10.5, 79], [13, 76], [14, 73]].forEach(([b, m]) => notes.push({ at: b * beat, midi: m, long: 0.9, gain: 0.15, voice: "keys" }));
+    return perform(notes, 16 * beat);
+  },
+  /** Boutiques de projet : nappe calme et quelques notes claires. */
+  studio() {
+    const notes: Note[] = [];
+    [[53, 60, 64, 69], [50, 57, 65, 69], [46, 58, 62, 69], [48, 55, 64, 67]].forEach((c, i) => {
+      c.forEach((m) => notes.push({ at: i * 4, midi: m, long: 4, gain: 0.09, voice: "pad" }));
+      [76, 72, 81, 79].forEach((m, k) => notes.push({ at: i * 4 + k * 0.75 + 0.5, midi: m - (i % 2) * 2 * (k % 2), long: 1.2, gain: 0.1, voice: "keys" }));
+    });
+    return perform(notes, 16);
+  },
+};
+type Tune = keyof typeof TUNES;
+
+/** Vitre → musique. Les numéros suivent lib/street.json. */
+const PLAYING: [number, Tune][] = [
+  [0, "izakaya"], [4, "studio"], [5, "izakaya"], [7, "studio"], [9, "izakaya"], [12, "cafe"], [13, "cafe"], [14, "izakaya"],
+  [15, "cafe"], [17, "izakaya"], [19, "studio"], [21, "cafe"], [22, "izakaya"], [26, "studio"],
+];
+/** Même volume perçu pour toutes les boucles. */
+function level(x: Float32Array, rms: number) {
+  let sum = 0;
+  for (const v of x) sum += v * v;
+  const k = rms / Math.sqrt(sum / x.length);
+  return x.map((v) => Math.tanh(v * k));
+}
+
+type Source = { x: number; z: number; gain: GainNode; pan: StereoPannerNode; wall: BiquadFilterNode };
+
+export type Ambience = { stop: () => void; dive: (inside: number) => void };
+
+/** Rend la main à l'affichage entre deux calculs longs. */
+const breathe = () => new Promise((r) => setTimeout(r, 30));
+
+/** Monte toute l'ambiance dans un contexte, réel ou de rendu. */
+export async function compose(ctx: BaseAudioContext) {
+  const out = ctx.createGain();
+  const limit = ctx.createDynamicsCompressor();
+  limit.threshold.value = -12;
+  limit.ratio.value = 6;
+  out.connect(limit).connect(ctx.destination);
+
+  const loop = (b: AudioBuffer, to: AudioNode, offset = 0) => {
+    const s = ctx.createBufferSource();
+    s.buffer = b;
+    s.loop = true;
+    s.connect(to);
+    s.start(0, offset % b.duration);
+  };
+  // Le dehors passe par un filtre commun : il s'assourdit quand on entre quelque part.
+  const outside = ctx.createBiquadFilter();
+  outside.type = "lowpass";
+  outside.frequency.value = 9000;
+  outside.connect(out);
+  const bed = (b: AudioBuffer, volume: number) => {
+    const g = ctx.createGain();
+    g.gain.value = volume;
+    g.connect(outside);
+    loop(b, g);
+  };
+  bed(rain(ctx), 0.85);
+  await breathe();
+  bed(city(ctx), 0.09);
+
+  const made = {} as Record<Tune, AudioBuffer>;
+  for (const tune of Object.keys(TUNES) as Tune[]) {
+    await breathe();
+    made[tune] = buffer(ctx, [level(TUNES[tune](), 0.16)]);
+  }
+  const sources: Source[] = PLAYING.map(([i, tune], k) => {
+    const p = panes[i];
+    const wall = ctx.createBiquadFilter();
+    wall.type = "lowpass";
+    wall.frequency.value = 400;
+    wall.Q.value = 0.4;
+    const gain = ctx.createGain();
+    gain.gain.value = 0;
+    const pan = ctx.createStereoPanner();
+    loop(made[tune], wall, k * 3.7);
+    wall.connect(gain).connect(pan).connect(out);
+    return { x: p.center[0], z: p.center[2], gain, pan, wall };
+  });
+
+  const splash = buffer(ctx, [noise(RATE / 2, 7)]);
+  const drip = (when: number, side: number, loud: number) => {
+    const o = ctx.createOscillator();
+    const g = ctx.createGain();
+    const p = ctx.createStereoPanner();
+    const f = 900 + Math.random() * 900;
+    o.frequency.setValueAtTime(f, when);
+    o.frequency.exponentialRampToValueAtTime(f * 1.7, when + 0.05);
+    g.gain.setValueAtTime(0, when);
+    g.gain.linearRampToValueAtTime(loud, when + 0.004);
+    g.gain.exponentialRampToValueAtTime(0.0001, when + 0.11);
+    p.pan.value = side;
+    o.connect(g).connect(p).connect(outside);
+    o.start(when);
+    o.stop(when + 0.13);
+  };
+  const step = (when: number, side: number, loud: number) => {
+    // Un pas mouillé : le talon, sourd, puis la semelle dans l'eau.
+    for (const [delay, f, q, g0, long] of [[0, 170, 0.8, 0.5, 0.07], [0.035, 2300 + Math.random() * 700, 0.7, 0.16, 0.12]]) {
+      const s = ctx.createBufferSource();
+      s.buffer = splash;
+      const b = ctx.createBiquadFilter();
+      b.type = "bandpass";
+      b.frequency.value = f;
+      b.Q.value = q;
+      const g = ctx.createGain();
+      const p = ctx.createStereoPanner();
+      p.pan.value = side * 0.18;
+      g.gain.setValueAtTime(0.0001, when + delay);
+      g.gain.exponentialRampToValueAtTime(g0 * loud, when + delay + 0.008);
+      g.gain.exponentialRampToValueAtTime(0.0001, when + delay + long);
+      s.connect(b).connect(g).connect(p).connect(outside);
+      s.start(when + delay, Math.random() * 0.3, long + 0.02);
+    }
+  };
+
+  let steps = Math.floor(world.steps);
+  let nextDrip = 0.4;
+  /** Place les sources autour du visiteur ; `inside` va de 0 (rue) à 1 (dans la boutique). */
+  const update = (inside: number, at = ctx.currentTime, snap = false) => {
+    const set = (p: AudioParam, v: number) => (snap ? p.setValueAtTime(v, at) : p.setTargetAtTime(v, at, 0.12));
+    let near = Infinity;
+    let best = -1;
+    sources.forEach((s, i) => {
+      const d = Math.hypot(s.x - world.x, s.z - world.z);
+      if (d < near) [near, best] = [d, i];
+    });
+    sources.forEach((s, i) => {
+      const dx = s.x - world.x;
+      const dz = s.z - world.z;
+      const d = Math.hypot(dx, dz);
+      const reach = d > 26 ? 0 : 1 / (1 + (d / 4.2) ** 2);
+      const mine = i === best ? inside : 0;
+      set(s.gain.gain, reach * (0.95 - 0.8 * inside) * (1 - mine) + mine * 0.6);
+      set(s.wall.frequency, 260 + 1500 * reach ** 1.5 + mine * 9000);
+      // Droite du visiteur : le regard tourné de `yaw` autour de la verticale.
+      const right = (dx * Math.cos(world.yaw) - dz * Math.sin(world.yaw)) / Math.max(d, 0.5);
+      set(s.pan.pan, Math.max(-0.85, Math.min(0.85, right * 0.85)) * (1 - mine));
+    });
+    set(outside.frequency, 9000 - 8300 * inside);
+    const n = Math.floor(world.steps);
+    if (n !== steps) {
+      steps = n;
+      if (world.pace > 0.12 && inside < 0.5) step(at + 0.01, n % 2 ? 1 : -1, 0.12 + 0.14 * world.pace);
+    }
+    if (at > nextDrip) {
+      nextDrip = at + 0.35 + Math.random() * 1.9;
+      drip(at + 0.02, Math.random() * 1.6 - 0.8, 0.015 + 0.04 * Math.random());
+    }
+  };
+  return { out, update };
+}
+
+/** Démarre l'ambiance dans un contexte créé pendant le clic : les navigateurs l'exigent. */
+export async function startAmbience(ctx: AudioContext): Promise<Ambience> {
+  const { out, update } = await compose(ctx);
+  let inside = 0;
+  out.gain.setValueAtTime(0, ctx.currentTime);
+  out.gain.linearRampToValueAtTime(0.9, ctx.currentTime + 1.6);
+  const timer = setInterval(() => ctx.state === "running" && update(inside), 60);
+  const onHide = () => void (document.hidden ? ctx.suspend() : ctx.resume());
+  document.addEventListener("visibilitychange", onHide);
+  return {
+    dive: (v) => (inside = v),
+    stop() {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", onHide);
+      out.gain.cancelScheduledValues(ctx.currentTime);
+      out.gain.setTargetAtTime(0, ctx.currentTime, 0.15);
+      setTimeout(() => void ctx.close(), 700);
+    },
+  };
+}

@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { BAKED_RANGE } from "@/lib/street";
+import { BREEZE, PULSE_GLSL, feed, seatLamps, swayProject } from "./pulse";
 
 /** Relève l'éclairage cuit à l'exposition choisie pour l'image. */
 export const BAKED_GAIN = 1.9;
@@ -22,19 +23,20 @@ const GLOW_COLOR: Record<string, [number, number, number]> = {
  * encodé en racine carrée. On l'injecte comme irradiance ; l'environnement ne sert
  * plus qu'aux reflets, atténués là où la lumière n'arrive pas.
  */
-function bakedLighting(m: THREE.MeshStandardMaterial) {
+function bakedLighting(m: THREE.MeshStandardMaterial, move = "") {
   m.onBeforeCompile = (s) => {
+    feed(s);
     s.vertexShader = s.vertexShader
-      .replace("#include <common>", "#include <common>\nvarying vec3 vStreet;")
-      .replace("#include <project_vertex>", "#include <project_vertex>\nvStreet = ( modelMatrix * vec4( transformed, 1.0 ) ).xyz;");
+      .replace("#include <common>", `#include <common>\nvarying vec3 vStreet;\n${move && `uniform float uTime;\n${BREEZE}`}`)
+      .replace("#include <project_vertex>", `${swayProject(move)}\nvStreet = street.xyz;`);
     s.fragmentShader = s.fragmentShader
-      .replace("#include <common>", "#include <common>\nvarying vec3 vStreet;")
+      .replace("#include <common>", `#include <common>\nvarying vec3 vStreet;\n${PULSE_GLSL}`)
       .replace("#include <color_fragment>", "")
       .replace("#include <opaque_fragment>", `${SANITIZE}#include <opaque_fragment>`)
       .replace(
         "#include <lights_fragment_maps>",
         /* glsl */ `
-        vec3 baked = vColor.rgb * vColor.rgb * ${(BAKED_RANGE * BAKED_GAIN).toFixed(2)};
+        vec3 baked = vColor.rgb * vColor.rgb * ${(BAKED_RANGE * BAKED_GAIN).toFixed(2)} * dawn( vStreet.z );
         // Relief : la lumière vient surtout du milieu de la rue, à hauteur d'enseigne.
         float axis = 5.0 * sin( -vStreet.z / 24.0 );
         vec3 toStreet = normalize( vec3( axis, 3.2, vStreet.z ) - vStreet + vec3( 0.0, 0.0, 1.5 ) );
@@ -54,7 +56,28 @@ function bakedLighting(m: THREE.MeshStandardMaterial) {
         `,
       );
   };
-  m.customProgramCacheKey = () => "baked";
+  m.customProgramCacheKey = () => `baked${move}`;
+}
+
+/** Rideau d'entrée : tenu par sa tringle à 2,15 m, il flotte par le bas. */
+const NOREN = "float low = clamp( ( 2.15 - street.y ) / 0.65, 0.0, 1.0 ); street.x += low * low * 0.075 * breeze( street.x * 1.1 + street.z * 3.1 ); street.y += low * low * 0.006;";
+/** Lanterne : elle pend à son fil. Dans l'atlas, v donne la hauteur sur le papier. */
+const LANTERN = "float low = fract( uv.y * 4.0 ); float a = breeze( aSeat.y * 40.0 ) * ( 0.012 + 0.035 * low ); street.xz += a * vec2( 1.0, 0.45 );";
+
+/** Surface lumineuse : couleur pure, qui s'allume avec la rue et fatigue parfois. */
+function lamp(m: THREE.MeshBasicMaterial | THREE.MeshStandardMaterial, move = "") {
+  m.onBeforeCompile = (s) => {
+    feed(s);
+    s.vertexShader = s.vertexShader
+      .replace("#include <common>", `#include <common>\nattribute vec2 aSeat;\nvarying float vPower;\n${PULSE_GLSL}\n${BREEZE}`)
+      .replace("#include <project_vertex>", `${swayProject(move)}\nvPower = power( aSeat );`);
+    s.fragmentShader = s.fragmentShader
+      .replace("#include <common>", "#include <common>\nvarying float vPower;")
+      .replace("#include <emissivemap_fragment>", "#include <emissivemap_fragment>\ntotalEmissiveRadiance *= vPower;")
+      .replace("#include <opaque_fragment>", `${"emissive" in m ? "" : "outgoingLight *= vPower;\n"}${SANITIZE}#include <opaque_fragment>`);
+  };
+  m.customProgramCacheKey = () => `lamp${move}`;
+  return m;
 }
 
 /** Un seul pixel NaN contaminerait les mipmaps du reflet et du halo : on le neutralise. */
@@ -82,12 +105,14 @@ export function prepareStreet(root: THREE.Object3D, anisotropy: number) {
     if (name === "ground") {
       mesh.visible = false;
     } else if (name === "window") {
-      mesh.material = sanitized(new THREE.MeshStandardMaterial({
+      seatLamps(mesh);
+      mesh.material = lamp(new THREE.MeshStandardMaterial({
         name, color: 0x050608, roughness: 0.06, emissive: 0xffffff, emissiveMap: src.map, emissiveIntensity: GLOW.window, envMapIntensity: 1.1,
       }));
     } else if (name in GLOW) {
       const c = GLOW_COLOR[name] ?? [1, 1, 1];
-      mesh.material = new THREE.MeshBasicMaterial({ name, map: src.map, color: new THREE.Color(...c).multiplyScalar(GLOW[name]) });
+      seatLamps(mesh);
+      mesh.material = lamp(new THREE.MeshBasicMaterial({ name, map: src.map, color: new THREE.Color(...c).multiplyScalar(GLOW[name]) }), name === "lantern" ? LANTERN : "");
     } else if (name === "chrome") {
       src.roughness = 0.04;
       sanitized(src);
@@ -101,7 +126,7 @@ export function prepareStreet(root: THREE.Object3D, anisotropy: number) {
       if (name === "scan") src.metalness = 0.3; // sans reflet fidèle de la pièce, un métal pur paraîtrait noir
       if (name === "vinyl") src.depthWrite = false;
       src.vertexColors = true;
-      bakedLighting(src);
+      bakedLighting(src, name === "noren" ? NOREN : "");
     }
     mesh.matrixAutoUpdate = false;
     if (name === "vinyl") mesh.renderOrder = 1; // avant la vitre qui le recouvre

@@ -1,4 +1,5 @@
 import ModeToggle from "@/components/ModeToggle";
+import SoundToggle from "@/components/SoundToggle";
 import WorldLayer from "@/components/WorldLayer";
 import { education, experiences, profile, projects, services } from "@/lib/content";
 
@@ -50,6 +51,7 @@ export default function Home() {
           <a href="#sivat">Projets</a>
           <a href="#parcours">Parcours</a>
           <a href="#contact">Contact</a>
+          <SoundToggle />
           <ModeToggle />
         </nav>
       </header>

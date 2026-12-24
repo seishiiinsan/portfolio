@@ -22,4 +22,11 @@ export const world = {
   current: 0,
   /** Vrai quand l'utilisateur préfère moins d'animation. */
   reduced: false,
+  /** Position et direction du visiteur dans la rue, écrites par la caméra, écoutées par le son. */
+  x: 0,
+  z: 10,
+  yaw: 0,
+  /** Pas franchis depuis l'arrivée (fractionnaire) et allure entre 0 et 1. */
+  steps: 0,
+  pace: 0,
 };

@@ -24,5 +24,6 @@ pack() {
 }
 pack street "$2" medium 16 512 &
 pack shops "$2" high 14 1536
+$T meshopt "$O/life.glb" "$2/life.glb" --level medium &
 wait
 ls -la "$2"
