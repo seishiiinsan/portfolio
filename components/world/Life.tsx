@@ -3,6 +3,7 @@ import { useFrame } from "@react-three/fiber";
 import { useEffect, useMemo } from "react";
 import * as THREE from "three";
 import { curveSlope, curveX, panes } from "@/lib/street";
+import { getSeason } from "@/lib/season";
 import { world } from "@/lib/world";
 import { draw, FIGURE_LIGHT, FOG_GLSL, OUT, uniforms } from "./figure";
 import { useGlb } from "./load";
@@ -273,12 +274,12 @@ function Cat({ source, hat }: { source: THREE.Mesh; hat: boolean }) {
   return <primitive object={mesh} />;
 }
 
-export default function Life({ lite, rain }: { lite: boolean; rain: boolean }) {
+export default function Life({ lite, rain, dry }: { lite: boolean; rain: boolean; dry: boolean }) {
   const { nodes } = useGlb("/world/life.glb") as unknown as { nodes: Record<string, THREE.Mesh> };
   return (
     <>
-      <Cat source={nodes.cat} hat={!rain} />
-      <People lite={lite} />
+      <Cat source={nodes.cat} hat={getSeason() === "noel"} />
+      <People lite={lite} dry={dry} />
       {!world.reduced && <Steam />}
       {rain && !world.reduced && <Rain count={lite ? 500 : 1700} />}
     </>

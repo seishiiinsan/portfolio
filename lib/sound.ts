@@ -1,5 +1,6 @@
 import { curveX, panes } from "./street";
-import { getSeason } from "./season";
+import { onBurst } from "./newYear";
+import { getSeason, type SeasonId } from "./season";
 import { world } from "./world";
 
 // L'ambiance sonore est entièrement synthétisée : rien à télécharger.
@@ -202,7 +203,9 @@ export type Ambience = { stop: () => void };
 const breathe = () => new Promise((r) => setTimeout(r, 30));
 
 /** Monte toute l'ambiance dans un contexte, réel ou de rendu. */
-export async function compose(ctx: BaseAudioContext, snow = false) {
+export async function compose(ctx: BaseAudioContext, season?: SeasonId) {
+  const snow = season === "noel";
+  const dry = snow || season === "nouvel-an";
   const out = ctx.createGain();
   const limit = ctx.createDynamicsCompressor();
   limit.threshold.value = -12;
@@ -227,8 +230,8 @@ export async function compose(ctx: BaseAudioContext, snow = false) {
     g.connect(outside);
     loop(b, g);
   };
-  // Sous la neige, la pluie se tait : il ne reste qu'un souffle.
-  bed(rain(ctx), snow ? 0.09 : 0.85);
+  // Sans pluie, il ne reste qu'un souffle.
+  bed(rain(ctx), dry ? 0.09 : 0.85);
   await breathe();
   bed(city(ctx), 0.09);
 
@@ -292,6 +295,40 @@ export async function compose(ctx: BaseAudioContext, snow = false) {
     }
   };
 
+  /** Un feu d'artifice : le coup sourd arrive après la lumière, puis le crépitement. */
+  const boom = (when: number, side: number, loud: number) => {
+    const p = ctx.createStereoPanner();
+    p.pan.value = side;
+    p.connect(outside);
+    const o = ctx.createOscillator();
+    const g = ctx.createGain();
+    o.frequency.setValueAtTime(95, when);
+    o.frequency.exponentialRampToValueAtTime(34, when + 0.5);
+    g.gain.setValueAtTime(0.0001, when);
+    g.gain.exponentialRampToValueAtTime(0.75 * loud, when + 0.012);
+    g.gain.exponentialRampToValueAtTime(0.0001, when + 0.95);
+    o.connect(g).connect(p);
+    o.start(when);
+    o.stop(when + 1);
+    const puff = (at: number, f: number, gain: number, long: number) => {
+      const s = ctx.createBufferSource();
+      s.buffer = splash;
+      s.loop = true;
+      const b = ctx.createBiquadFilter();
+      b.type = "lowpass";
+      b.frequency.value = f;
+      const v = ctx.createGain();
+      v.gain.setValueAtTime(0.0001, at);
+      v.gain.exponentialRampToValueAtTime(gain * loud, at + 0.006);
+      v.gain.exponentialRampToValueAtTime(0.0001, at + long);
+      s.connect(b).connect(v).connect(p);
+      s.start(at, Math.random() * 0.4);
+      s.stop(at + long + 0.02);
+    };
+    puff(when, 480, 0.55, 1.3);
+    for (let i = 0; i < 22; i++) puff(when + 0.9 + Math.random() * 1.3, 5200, 0.03 + 0.05 * Math.random(), 0.035);
+  };
+
   let steps = Math.floor(world.steps);
   let nextDrip = 0.4;
   /** Place les sources autour du visiteur ; en boutique, la rue s'assourdit et la musique s'éclaircit. */
@@ -322,17 +359,22 @@ export async function compose(ctx: BaseAudioContext, snow = false) {
       steps = n;
       if (world.pace > 0.12 && inside < 0.5) step(at + 0.01, n % 2 ? 1 : -1, 0.12 + 0.14 * world.pace);
     }
-    if (!snow && at > nextDrip) {
+    if (!dry && at > nextDrip) {
       nextDrip = at + 0.35 + Math.random() * 1.9;
       drip(at + 0.02, Math.random() * 1.6 - 0.8, 0.015 + 0.04 * Math.random());
     }
   };
-  return { out, update };
+  return { out, update, boom };
 }
 
 /** Démarre l'ambiance dans un contexte créé pendant le clic : les navigateurs l'exigent. */
 export async function startAmbience(ctx: AudioContext): Promise<Ambience> {
-  const { out, update } = await compose(ctx, getSeason() === "noel");
+  const { out, update, boom } = await compose(ctx, getSeason());
+  const offBurst = onBurst(({ x, z, distance, power }) => {
+    if (ctx.state !== "running") return;
+    const side = ((x - world.x) * Math.cos(world.yaw) - (z - world.z) * Math.sin(world.yaw)) / distance;
+    boom(ctx.currentTime + distance / 340, Math.max(-0.7, Math.min(0.7, side * 1.6)), 0.55 * power);
+  });
   out.gain.setValueAtTime(0, ctx.currentTime);
   out.gain.linearRampToValueAtTime(0.9, ctx.currentTime + 1.6);
   const timer = setInterval(() => ctx.state === "running" && update(), 60);
@@ -341,6 +383,7 @@ export async function startAmbience(ctx: AudioContext): Promise<Ambience> {
   return {
     stop() {
       clearInterval(timer);
+      offBurst();
       document.removeEventListener("visibilitychange", onHide);
       out.gain.cancelScheduledValues(ctx.currentTime);
       out.gain.setTargetAtTime(0, ctx.currentTime, 0.15);

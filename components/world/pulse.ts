@@ -14,6 +14,10 @@ export const pulse = {
   sway: { value: 1 },
   /** 1 quand la rue est enneigée. */
   snow: { value: 0 },
+  /** Clarté du ciel : 1 à l'heure bleue, moins en pleine nuit. */
+  sky: { value: 1 },
+  /** Lueur du ciel quand un feu d'artifice éclate. */
+  flash: { value: new THREE.Color(0, 0, 0) },
 };
 
 /** Instant où l'allumage atteint l'abscisse z : la lumière part du visiteur et court vers le fond. */
@@ -21,6 +25,7 @@ const DELAY = "clamp( ( 11.0 - z ) / 42.0, 0.0, 2.9 )";
 
 export const PULSE_GLSL = /* glsl */ `
 uniform float uTime, uWake;
+uniform vec3 uFlash;
 float wakeAt( float z ) { return ${DELAY}; }
 /** Part de lumière ambiante déjà revenue à l'abscisse z. */
 float dawn( float z ) { return mix( 0.13, 1.0, smoothstep( 0.0, 1.3, uWake - wakeAt( z ) ) ); }
@@ -52,6 +57,7 @@ export function feed(s: Pick<Shader, "uniforms">) {
   s.uniforms.uWake = pulse.wake;
   s.uniforms.uSway = pulse.sway;
   s.uniforms.uSnow = pulse.snow;
+  s.uniforms.uFlash = pulse.flash;
 }
 
 /**

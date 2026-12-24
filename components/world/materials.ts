@@ -62,6 +62,8 @@ function bakedLighting(m: THREE.MeshStandardMaterial, move = "") {
         baked *= mix( 1.0, 0.88 / ( 1.0 + 1.25 * dot( baked, vec3( 0.3333 ) ) ), indoor );
         vec3 L = normalize( ( viewMatrix * vec4( toStreet, 0.0 ) ).xyz );
         float relief = clamp( 1.0 + mix( 1.5, 0.5, indoor ) * ( dot( normal, L ) - dot( nonPerturbedNormal, L ) ), 0.25, 1.9 );
+        // Un feu d'artifice éclaire d'en haut ce qui est dehors.
+        baked += uFlash * ( 1.0 - indoor ) * ( 0.35 + 0.65 * max( inverseTransformDirection( normal, viewMatrix ).y, 0.0 ) );
         irradiance += baked * relief * PI;
         float lit = clamp( dot( baked, vec3( 0.4 ) ) * 3.0 + 0.12, 0.0, 1.0 );
         #if defined( USE_ENVMAP ) && defined( ENVMAP_TYPE_PMREM )

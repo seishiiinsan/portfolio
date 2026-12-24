@@ -11,8 +11,9 @@ import { useGlb } from "./load";
 import { DETAIL_LAYER } from "./materials";
 import { PULSE_GLSL } from "./pulse";
 
+type Look = { who: string; cloth?: [number, number, number] };
 /** Qui se promène, dans quelle teinte. Les premiers sont ceux de la version mobile. */
-const WALKERS: { who: string; cloth?: [number, number, number] }[] = [
+const WET: Look[] = [
   { who: "tailleur" },
   { who: "veste" },
   { who: "costume" },
@@ -21,6 +22,17 @@ const WALKERS: { who: string; cloth?: [number, number, number] }[] = [
   { who: "veste", cloth: [0.62, 0.5, 0.42] },
   { who: "costume", cloth: [1.5, 1.35, 1.0] },
   { who: "pull", cloth: [1.0, 0.42, 0.38] },
+];
+/** Par temps sec, sans les porteurs de parapluie. */
+const DRY: Look[] = [
+  { who: "pull" },
+  { who: "veste" },
+  { who: "ancien" },
+  { who: "pull", cloth: [1.0, 0.42, 0.38] },
+  { who: "veste", cloth: [0.62, 0.5, 0.42] },
+  { who: "ancien", cloth: [2.4, 1.5, 1.1] },
+  { who: "pull", cloth: [0.4, 0.55, 0.75] },
+  { who: "veste", cloth: [1.5, 1.3, 1.25] },
 ];
 
 function clothing(map: THREE.Texture, cloth: [number, number, number]) {
@@ -99,12 +111,12 @@ type Walker = Stroller & {
   length: number;
 };
 
-export default function People({ lite }: { lite: boolean }) {
+export default function People({ lite, dry }: { lite: boolean; dry: boolean }) {
   const gltf = useGlb(lite ? "/world/people-lite.glb" : "/world/people.glb");
   const { group, walkers } = useMemo(() => {
     const group = new THREE.Group();
     const floor = shadow();
-    const cast = lite ? WALKERS.slice(0, 5) : WALKERS;
+    const cast = (dry ? DRY : WET).slice(0, lite ? 5 : 8);
     const walkers = cast.map(({ who, cloth }, i): Walker => {
       const root = clone(gltf.scene.getObjectByName(`${who}-rig`)!);
       root.traverse((o) => {
@@ -126,7 +138,7 @@ export default function People({ lite }: { lite: boolean }) {
       return { root, mixer, action, length: clip.duration, ...stroller(i, root.userData.stride as number) };
     });
     return { group, walkers };
-  }, [gltf, lite]);
+  }, [gltf, lite, dry]);
   useEffect(
     () => () => {
       for (const w of walkers) {
