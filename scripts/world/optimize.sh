@@ -22,6 +22,16 @@ pack() {
   $T meshopt "$O/$1-b.glb" "$2/$1-lite.glb" --level "$3" --quantize-position "$4"
   rm "$O/$1-a.glb" "$O/$1-b.glb"
 }
+# Passants : part de triangles gardée, taille et qualité des textures, écart toléré.
+crowd() {
+  thin "$O/people.glb" "$O/people$1-a.glb" "$2" "$5"
+  $T resize "$O/people$1-a.glb" "$O/people$1-a.glb" --width "$3" --height "$3"
+  $T webp "$O/people$1-a.glb" "$O/people$1-a.glb" --quality "$4"
+  $T meshopt "$O/people$1-a.glb" "$P/people$1.glb" --level medium
+}
+P="$2"
+crowd "" 0.2 1024 82 0.00025 &
+crowd -lite 0.15 512 78 0.0006 &
 pack street "$2" medium 16 512 &
 pack shops "$2" high 14 1536
 $T meshopt "$O/life.glb" "$2/life.glb" --level medium &

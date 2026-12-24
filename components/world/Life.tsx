@@ -4,24 +4,11 @@ import { useEffect, useMemo } from "react";
 import * as THREE from "three";
 import { curveSlope, curveX, panes } from "@/lib/street";
 import { world } from "@/lib/world";
+import { draw, FIGURE_LIGHT, FOG_GLSL, OUT, uniforms } from "./figure";
 import { useGlb } from "./load";
 import { DETAIL_LAYER } from "./materials";
+import People from "./People";
 import { PULSE_GLSL, pulse } from "./pulse";
-
-const FOG_GLSL = /* glsl */ `
-const vec3 HAZE = vec3( 0.0685, 0.0545, 0.1329 );
-float veil( float dist ) { float f = 0.0085 * dist; return 1.0 - exp( -f * f ); }`;
-const OUT = `
-  #include <tonemapping_fragment>
-  #include <colorspace_fragment>
-}`;
-
-const uniforms = () => ({ uTime: pulse.time, uWake: pulse.wake });
-/** Tirage reproductible : la rue est la même à chaque visite. */
-const draw = (i: number, k = 0) => {
-  const h = Math.sin(i * 127.1 + k * 311.7) * 43758.5453;
-  return h - Math.floor(h);
-};
 
 /** Copie en mètres : les positions compressées du GLB ne supportent pas d'être transformées sur place. */
 function unpack(source: THREE.Mesh) {
@@ -172,127 +159,6 @@ function Steam() {
   return <primitive object={mesh} />;
 }
 
-/** Lumière de la rue sur un corps : douce du ciel, chaude des vitrines de part et d'autre, reflet du sol. */
-const FIGURE_LIGHT = /* glsl */ `
-vec3 street( vec3 n, vec3 v, float x ) {
-  float side = n.x * -sign( x );
-  vec3 l = vec3( 0.2, 0.19, 0.31 ) * ( 0.65 + 0.35 * n.y );
-  l += vec3( 1.25, 0.8, 0.5 ) * pow( max( 0.5 - 0.5 * side, 0.0 ), 2.2 ) * 0.9;
-  l += vec3( 0.5, 0.42, 0.55 ) * pow( max( 0.5 + 0.5 * side, 0.0 ), 2.0 ) * 0.8;
-  return l;
-}`;
-
-/** Écart de rue où les passants vivent, devant le visiteur (mètres). */
-const NEAR = 11;
-const FAR = 62;
-
-/** Passants sous leur parapluie : des silhouettes au loin, qui s'effacent avant qu'on les rejoigne. */
-function Walkers({ count, source }: { count: number; source: THREE.Mesh }) {
-  const { mesh, people } = useMemo(() => {
-    const g = new THREE.InstancedBufferGeometry();
-    const base = unpack(source);
-    for (const k of ["position", "normal", "uv", "color"]) g.setAttribute(k, base.getAttribute(k));
-    g.setIndex(base.index);
-    const at = new THREE.InstancedBufferAttribute(new Float32Array(count * 4), 4);
-    const how = new THREE.InstancedBufferAttribute(new Float32Array(count * 4), 4);
-    at.setUsage(THREE.DynamicDrawUsage);
-    how.setUsage(THREE.DynamicDrawUsage);
-    g.setAttribute("aAt", at);
-    g.setAttribute("aHow", how);
-    g.instanceCount = count;
-    const people = Array.from({ length: count }, (_, i) => ({
-      s: NEAR + ((i + 0.5 * draw(i, 1)) / count) * (FAR - NEAR) - 10,
-      u: (i % 2 ? 1 : -1) * (1.5 + draw(i, 2) * 1.1),
-      dir: i % 3 === 1 ? 1 : -1, // 1 : s'éloigne, -1 : vient vers nous
-      v: 0.95 + draw(i, 4) * 0.4,
-      size: 0.93 + draw(i, 5) * 0.1,
-      look: draw(i, 6),
-    }));
-    const m = new THREE.ShaderMaterial({
-      uniforms: uniforms(),
-      side: THREE.DoubleSide,
-      transparent: true,
-      vertexShader: /* glsl */ `
-        attribute vec4 aAt, aHow; attribute vec4 color;
-        varying vec3 vN, vC, vP; varying float vA, vKind;
-        ${PULSE_GLSL}
-        vec2 turn( vec2 p, float a ) { float c = cos( a ), s = sin( a ); return vec2( c * p.x - s * p.y, s * p.x + c * p.y ); }
-        void main() {
-          // aAt : position, cap ; aHow : pas, opacité, taille, tenue.
-          vec3 p = position, n = normal;
-          float leg = uv.x < 0.25 ? 1.0 : uv.x > 0.75 ? -1.0 : 0.0;
-          float ph = aHow.x * 3.14159265;
-          if ( leg != 0.0 ) {
-            float a = sin( ph ) * leg;
-            // Le genou plie quand la jambe revient vers l'avant.
-            float bend = 0.75 * pow( max( cos( ph ) * leg, 0.0 ), 1.5 ) * smoothstep( 0.62, 0.42, p.y );
-            p.yz = turn( p.yz - vec2( 0.5, 0.0 ), bend ) + vec2( 0.5, 0.0 );
-            p.yz = turn( p.yz - vec2( 0.92, 0.0 ), -a * 0.42 ) + vec2( 0.92, 0.0 );
-          } else {
-            p.x += 0.012 * sin( ph );
-            p.z += 0.03 * ( p.y - 0.9 );
-          }
-          p.y += 0.022 * abs( cos( ph ) ) - 0.012;
-          p *= aHow.z;
-          p.xz = vec2( aAt.w * p.x + 0.0, aAt.w * p.z );
-          n.xz *= aAt.w;
-          vec4 w = vec4( p + aAt.xyz, 1.0 );
-          vP = w.xyz; vN = n; vA = aHow.y;
-          vKind = 1.0 - uv.y; // 1 : toile du parapluie
-          float t = aHow.w;
-          vec3 coat = t < 0.33 ? vec3( 0.55, 0.62, 0.95 ) : t < 0.66 ? vec3( 1.9, 1.55, 1.2 ) : vec3( 0.8 );
-          vec3 cloth = t < 0.4 ? vec3( 1.0 ) : t < 0.7 ? vec3( 0.09, 0.09, 0.13 ) : vec3( 0.75, 0.12, 0.1 );
-          vC = color.rgb * ( vKind > 0.75 ? cloth : coat );
-          gl_Position = projectionMatrix * viewMatrix * w;
-        }`,
-      fragmentShader: /* glsl */ `
-        varying vec3 vN, vC, vP; varying float vA, vKind;
-        ${PULSE_GLSL}
-        ${FOG_GLSL}
-        ${FIGURE_LIGHT}
-        void main() {
-          vec3 v = cameraPosition - vP;
-          float dist = length( v );
-          v /= dist;
-          vec3 n = normalize( vN );
-          if ( ! gl_FrontFacing ) n = -n;
-          float axis = 5.0 * sin( -vP.z / 24.0 );
-          vec3 l = street( n, v, vP.x - axis ) * dawn( vP.z );
-          vec3 c = vC * l;
-          float rim = pow( 1.0 - abs( dot( n, v ) ), 3.0 );
-          c += rim * l * ( vKind > 0.75 ? 0.32 : 0.14 );
-          // Toile de parapluie : la lumière la traverse un peu.
-          if ( vKind > 0.75 ) c += vC * vec3( 0.32, 0.27, 0.3 ) * dawn( vP.z );
-          gl_FragColor = vec4( mix( c, HAZE, veil( dist ) ), vA );
-          ${OUT}`,
-    });
-    const o = new THREE.Mesh(g, m);
-    o.frustumCulled = false;
-    o.renderOrder = 1;
-    return { mesh: o, people };
-  }, [count, source]);
-  useDispose(mesh);
-
-  useFrame((_, dt) => {
-    const at = mesh.geometry.getAttribute("aAt") as THREE.InstancedBufferAttribute;
-    const how = mesh.geometry.getAttribute("aHow") as THREE.InstancedBufferAttribute;
-    const me = -world.z;
-    const span = FAR - NEAR;
-    people.forEach((q, i) => {
-      if (!world.reduced) q.s += q.dir * q.v * Math.min(dt, 0.1);
-      // Sorti de la zone, il réapparaît à l'autre bout, invisible au moment du saut.
-      const rel = ((((q.s - me - NEAR) % span) + span) % span) + NEAR;
-      const s = me + rel;
-      const n = Math.hypot(1, curveSlope(s));
-      at.setXYZW(i, curveX(s) + q.u / n, 0, -(s - (q.u * curveSlope(s)) / n), -q.dir);
-      const seen = THREE.MathUtils.smoothstep(rel, NEAR, NEAR + 4) * (1 - THREE.MathUtils.smoothstep(rel, FAR - 10, FAR)) * (s < 108 ? 1 : 0);
-      how.setXYZW(i, (q.s * q.dir) / 0.68 + q.look, seen, q.size, q.look);
-    });
-    at.needsUpdate = how.needsUpdate = true;
-  });
-  return <primitive object={mesh} />;
-}
-
 /** Le chat du quartier : assis sur l'armoire électrique, à hauteur des lanternes, il respire et suit le visiteur du regard. */
 const CAT_SCALE = 1.25;
 const CAT = { s: 10.15, u: 3.55, y: 1.115 };
@@ -412,7 +278,7 @@ export default function Life({ lite, rain }: { lite: boolean; rain: boolean }) {
   return (
     <>
       <Cat source={nodes.cat} hat={!rain} />
-      <Walkers source={nodes.walker} count={lite ? 4 : 7} />
+      <People lite={lite} />
       {!world.reduced && <Steam />}
       {rain && !world.reduced && <Rain count={lite ? 500 : 1700} />}
     </>
