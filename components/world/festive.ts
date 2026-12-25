@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { ALLEY_GLSL } from "@/lib/alley";
 import { curveX } from "@/lib/street";
 import { DETAIL_LAYER } from "./materials";
 import { PULSE_GLSL, pulse } from "./pulse";
@@ -152,6 +153,7 @@ export function falling({ count, tints, size, speed }: Fall) {
     vertexShader: /* glsl */ `
       attribute vec4 aSeed; varying vec2 vQ; varying float vA, vZ, vK, vL; uniform float uAmount;
       ${PULSE_GLSL}
+        ${ALLEY_GLSL}
       const vec3 BOX = vec3( 9.0, 7.0, 20.0 );
       void main() {
         float w = aSeed.w * 6.2831;
@@ -167,7 +169,7 @@ export function falling({ count, tints, size, speed }: Fall) {
         float d = distance( p, cameraPosition );
         p += ( x * position.x + y * position.y ) * ${size.toFixed(4)} * ( 0.7 + 0.6 * aSeed.z );
         float axis = 5.0 * sin( -p.z / 24.0 );
-        vA = smoothstep( 0.8, 1.8, d ) * smoothstep( 18.0, 13.0, d ) * step( abs( p.x - axis ), 3.4 ) * step( 0.0, p.y ) * step( fract( aSeed.w * 13.0 ), uAmount );
+        vA = smoothstep( 0.8, 1.8, d ) * smoothstep( 18.0, 13.0, d ) * max( step( abs( p.x - axis ), 3.4 ), inCourt( p ) ) * step( 0.0, p.y ) * step( fract( aSeed.w * 13.0 ), uAmount );
         vL = 0.55 + 0.45 * abs( cross( x, y ).y );
         vQ = position.xy; vZ = p.z; vK = fract( aSeed.w * 7.0 );
         gl_Position = projectionMatrix * viewMatrix * vec4( p, 1.0 );

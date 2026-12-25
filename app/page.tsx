@@ -103,6 +103,7 @@ export default function Home() {
               <Timeline title="Expériences" items={experiences} />
               <Timeline title="Formation" items={education} />
             </div>
+            <EnterShop id="ruelle">Entrer dans la ruelle du parcours</EnterShop>
           </div>
         </section>
 

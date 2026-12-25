@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useMemo } from "react";
 import * as THREE from "three";
+import { ALLEY_GLSL } from "@/lib/alley";
 import { curveX } from "@/lib/street";
 import { world } from "@/lib/world";
 import { type Bulb, draw, garlands, HAZE, lights, OUT, painted, uniforms, VEIL, WARM, wires } from "./festive";
@@ -23,6 +24,7 @@ function snowfall(count: number) {
     vertexShader: /* glsl */ `
       attribute vec4 aFlake; varying vec2 vQ; varying float vA, vZ;
       ${PULSE_GLSL}
+        ${ALLEY_GLSL}
       const vec3 BOX = vec3( 9.0, 7.0, 22.0 );
       void main() {
         float w = aFlake.w * 6.2831;
@@ -35,7 +37,7 @@ function snowfall(count: number) {
         v.xy += position.xy * ( 0.006 + 0.010 * fract( aFlake.w * 7.0 ) );
         float axis = 5.0 * sin( -p.z / 24.0 );
         // Ni sous les auvents, ni collé à l'objectif.
-        vA = smoothstep( 0.7, 2.0, d ) * smoothstep( 22.0, 14.0, d ) * step( abs( p.x - axis ), 3.0 ) * step( 0.0, p.y );
+        vA = smoothstep( 0.7, 2.0, d ) * smoothstep( 22.0, 14.0, d ) * max( step( abs( p.x - axis ), 3.0 ), inCourt( p ) ) * step( 0.0, p.y );
         vQ = position.xy; vZ = p.z;
         gl_Position = projectionMatrix * v;
       }`,

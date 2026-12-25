@@ -111,7 +111,7 @@ export default function ScrollDriver({ locked }: { locked: boolean }) {
       if (getVisit() && performance.now() - since > 1500) setVisit(null);
     };
     // À la borne, le doigt et les flèches servent à jouer ; devant le chat, le doigt caresse.
-    const leaveByTouch = () => isShop(getVisit() ?? "") && leave();
+    const leaveByTouch = () => !["arcade", "chat"].includes(getVisit() ?? "") && leave();
     const onScrollKey = (e: KeyboardEvent) => ["ArrowDown", "ArrowUp", "PageDown", "PageUp"].includes(e.key) && getVisit() !== "arcade" && leave();
     addEventListener("wheel", leave, { passive: true });
     addEventListener("touchmove", leaveByTouch, { passive: true });

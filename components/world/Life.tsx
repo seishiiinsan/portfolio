@@ -2,6 +2,7 @@
 import { useFrame } from "@react-three/fiber";
 import { useEffect, useMemo } from "react";
 import * as THREE from "three";
+import { ALLEY_GLSL } from "@/lib/alley";
 import { mergeVertices } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { curveSlope, curveX, panes } from "@/lib/street";
 import { getSeason, type SeasonId } from "@/lib/season";
@@ -45,6 +46,7 @@ function Rain({ count }: { count: number }) {
       vertexShader: /* glsl */ `
         attribute vec4 aDrop; uniform float uPixel; varying float vA, vZ; varying vec2 vQ;
         ${PULSE_GLSL}
+        ${ALLEY_GLSL}
         const vec3 BOX = vec3( 9.0, 7.0, 19.0 );
         void main() {
           float speed = 7.0 + 2.5 * aDrop.w;
@@ -61,7 +63,7 @@ function Rain({ count }: { count: number }) {
           base += side * position.x * w;
           float axis = 5.0 * sin( -p.z / 24.0 );
           // Pas de pluie sous les auvents ni collée à l'objectif.
-          vA = 0.0016 / w * smoothstep( 1.0, 2.6, dist ) * step( abs( p.x - axis ), 3.0 ) * step( 0.0, p.y );
+          vA = 0.0016 / w * smoothstep( 1.0, 2.6, dist ) * max( step( abs( p.x - axis ), 3.0 ), inCourt( p ) ) * step( 0.0, p.y );
           vZ = p.z; vQ = position.xy;
           gl_Position = projectionMatrix * viewMatrix * vec4( base, 1.0 );
         }`,

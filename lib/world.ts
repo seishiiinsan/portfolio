@@ -32,4 +32,6 @@ export const world = {
   pace: 0,
   /** 0 dans la rue, 1 au milieu d'une boutique. */
   inside: 0,
+  /** 0 dans la rue, 1 au fond de la ruelle. */
+  hidden: 0,
 };

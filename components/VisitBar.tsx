@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useRef, useSyncExternalStore } from "react";
-import { projects } from "@/lib/content";
+import { profile, projects } from "@/lib/content";
 import { machine, press, release } from "@/lib/arcade";
 import { caress, cue } from "@/lib/surprise";
 import { getServerVisit, getVisit, setVisit, subscribeVisit } from "@/lib/visit";
@@ -11,7 +11,7 @@ const jump = () => {
 };
 const land = () => release(machine.game);
 
-/** Commandes affichées pendant une visite : boutique, borne d'arcade ou chat. */
+/** Commandes affichées pendant une visite : boutique, borne d'arcade, chat ou ruelle. */
 export default function VisitBar() {
   const id = useSyncExternalStore(subscribeVisit, getVisit, getServerVisit);
   const exit = useRef<HTMLButtonElement>(null);
@@ -72,6 +72,15 @@ export default function VisitBar() {
         <button onClick={() => setVisit(null)}>Repartir</button>
       </div>
     );
+  if (id === "ruelle") {
+    const more = profile.links.find((l) => l.label === "LinkedIn");
+    return (
+      <div className="visit slow" role="group" aria-label="La ruelle du parcours">
+        <button ref={exit} onClick={() => setVisit(null)}>Revenir dans la rue</button>
+        {more && <a href={more.href} target="_blank" rel="noreferrer">Voir le profil LinkedIn</a>}
+      </div>
+    );
+  }
   if (id === "arcade")
     return (
       <div className="visit" role="group" aria-label="Borne d'arcade Saute-flaques">

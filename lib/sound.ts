@@ -1,3 +1,4 @@
+import { inAlley } from "./alley";
 import { onCue, type Noise } from "./surprise";
 import { curveX, panes } from "./street";
 import { CAR, CARS, nearestCar, train, tremor } from "./train";
@@ -476,6 +477,35 @@ export async function compose(ctx: BaseAudioContext, season?: SeasonId, light = 
     return { ...at, gain: g, spot: spot({ ...at, y: 0.7 }), heard: false };
   });
 
+  const [gx, gy, gz] = inAlley(2.6, 13.6, 0.5);
+  const garden = { x: gx, z: gz, gain: ctx.createGain(), spot: spot({ x: gx, y: gy, z: gz }, out), heard: false };
+  garden.gain.gain.value = 0;
+  const stream = ctx.createBiquadFilter();
+  stream.type = "bandpass";
+  stream.frequency.value = 1900;
+  stream.Q.value = 0.8;
+  let trickle = 0;
+  // Le filet d'eau : un souffle clair que des bulles irrégulières font glouglouter.
+  loop(buffer(ctx, [seamless(noise(RATE * 5, 83).map((v, i) => {
+    trickle += 0.0025 * (Math.abs(v) - trickle);
+    return v * (0.35 + 0.65 * Math.sin((i / RATE) * 2 * Math.PI * (9 + 5 * Math.sin((i / RATE) * 7))) ** 2) * (0.4 + trickle);
+  }), RATE / 2)]), stream);
+  stream.connect(garden.gain);
+  const bells = spot({ x: gx, y: 2.3, z: gz }, out);
+  const chime = (when: number, f: number, loud: number) => {
+    for (const [k, v] of [[1, 1], [2.76, 0.35]]) {
+      const o = ctx.createOscillator();
+      const g = ctx.createGain();
+      o.frequency.value = f * k;
+      g.gain.setValueAtTime(0.0001, when);
+      g.gain.exponentialRampToValueAtTime(loud * v, when + 0.004);
+      g.gain.exponentialRampToValueAtTime(0.0001, when + 1.7 / k);
+      o.connect(g).connect(bells);
+      o.start(when);
+      o.stop(when + 1.8 / k);
+    }
+  };
+
   /** Hors de portée, un son est débranché : il ne coûte plus rien. */
   const plug = (s: { gain: GainNode; spot: PannerNode; heard: boolean }, near: boolean) => {
     if (near === s.heard) return;
@@ -488,12 +518,13 @@ export async function compose(ctx: BaseAudioContext, season?: SeasonId, light = 
   let axles = 0;
   let steps = Math.floor(world.steps);
   let nextDrip = 0.4;
+  let nextChime = 0;
   /** Musiques qui résonnent dans la pièce où l'on se trouve. */
   const wetFrom: Source[] = [];
   /** Place les sources autour du visiteur ; en boutique, la rue s'assourdit et la musique s'éclaircit. */
   const update = (at = ctx.currentTime, snap = false) => {
     const set = (p: AudioParam, v: number) => (snap ? p.setValueAtTime(v, at) : p.setTargetAtTime(v, at, 0.12));
-    const { inside } = world;
+    const { inside, hidden } = world;
     const [fx, fz] = [-Math.sin(world.yaw), -Math.cos(world.yaw)];
     if (ear.positionX) {
       set(ear.positionX, world.x);
@@ -516,7 +547,7 @@ export async function compose(ctx: BaseAudioContext, season?: SeasonId, light = 
       plug(s, d < 27);
       const reach = d > 26 ? 0 : 1 / (1 + (d / 4.2) ** 2);
       const mine = i === best ? inside : 0;
-      set(s.gain.gain, reach * (0.95 - 0.8 * inside) * (1 - mine) + mine * 0.6);
+      set(s.gain.gain, reach * (0.95 - 0.8 * inside) * (1 - mine) * (1 - 0.8 * hidden) + mine * 0.6);
       set(s.wall.frequency, 260 + 1500 * reach ** 1.5 + mine * 9000);
       const echo = i === best && inside > 0;
       if (echo !== wetFrom.includes(s)) {
@@ -525,8 +556,8 @@ export async function compose(ctx: BaseAudioContext, season?: SeasonId, light = 
       }
     });
     set(wet.gain, 0.5 * inside);
-    set(outside.frequency, 9000 - 8000 * inside);
-    set(around.gain, 1 - 0.94 * inside);
+    set(outside.frequency, 9000 - 8000 * inside - 6200 * hidden);
+    set(around.gain, 1 - 0.94 * inside - 0.6 * hidden);
     set(door.gain, 0.8 * inside);
     if (best >= 0 && inside > 0) {
       const [x, y, z] = panes[PLAYING[best][0]].center;
@@ -536,6 +567,15 @@ export async function compose(ctx: BaseAudioContext, season?: SeasonId, light = 
       const d = Math.hypot(h.x - world.x, h.z - world.z);
       plug(h, d < 9);
       set(h.gain.gain, 0.05 / (1 + (d / 1.8) ** 2));
+    }
+    // La cour du sanctuaire : un filet d'eau, et des clochettes de verre que l'air remue.
+    const away = Math.hypot(garden.x - world.x, garden.z - world.z);
+    plug(garden, away < 20);
+    set(garden.gain.gain, 0.16 / (1 + (away / 4) ** 2));
+    if (away < 16 && at > nextChime) {
+      nextChime = at + 2.5 + Math.random() * 5;
+      const loud = 0.05 / (1 + (away / 5) ** 2);
+      for (let i = 0; i < 2 + Math.random() * 2; i++) chime(at + 0.02 + i * (0.09 + 0.2 * Math.random()), [2093, 2349, 2794, 3136, 3520][Math.floor(Math.random() * 5)], loud);
     }
     const shake = tremor(-world.z);
     set(rumble.gain, train.running ? 0.3 * shake + 0.03 * train.over : 0);

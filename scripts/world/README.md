@@ -10,6 +10,7 @@ $PY textures.py /tmp/rue     # enseignes, fenêtres, distributeurs, livres, lett
 $PY atlas.py /tmp/rue        # textures des objets de vitrine réunies en un atlas
 $PY build.py /tmp/rue        # modélisation et calcul de lumière, 15 min environ sur 4 cœurs
 $PY export.py /tmp/rue ../../public/world
+$PY alley.py /tmp/rue ../../public/world  # la ruelle, après build.py (--preview pour des aperçus)
 $PY life.py /tmp/rue ../../public/world   # le chat (ajouter --look pour un aperçu)
 $PY people.py /tmp/rue                     # les passants (--look aussi)
 ./optimize.sh /tmp/rue ../../public/world
@@ -20,6 +21,7 @@ $PY people.py /tmp/rue                     # les passants (--look aussi)
 - `street.py` : la composition. Immeubles, boutiques, mobilier et emplacement des panneaux.
 - `shops.py` : l'intérieur des boutiques, un thème par enseigne ; `shops_models.py` liste les objets scannés.
 - `build.py` : matières, intensité des lumières, ciel, cuisson.
+- `alley.py` : la ruelle, éclairée par la rue déjà cuite. Son fichier ne contient pas de texture : le site reprend les matériaux de la rue par leur nom.
 - `people.py` : les passants, avec les corps, vêtements et coiffures MakeHuman (CC0). Avant de le lancer, télécharger depuis makehumancommunity.org les packs `makehuman_system_assets`, `hair01`, `shirts01`, `pants01`, `shoes01` et `suits01`, les décompresser tous dans `/tmp/rue/makehuman/`, et poser l'extension Blender MPFB dans `/tmp/rue/mpfb.zip`.
 - Deux fichiers sortent de l'export : `street.glb` (la rue, chargée d'abord) et `shops.glb` (le garni des boutiques, chargé ensuite). `panes.webp` contient ce que chaque vitre reflète.
 - Le **texte** des panneaux n'est pas ici : il est dessiné dans le navigateur à partir de `lib/content.ts`.

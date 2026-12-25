@@ -369,3 +369,80 @@ export function panelTexture(key: string, fonts: Fonts, scale: number) {
 export function boardTexture(id: string, fonts: Fonts, w: number, h: number, scale: number) {
   return painted(w * 640 * scale, h * 640 * scale, projectFor(id).image, (g, cw, ch, img) => drawBoard(id, g, cw, ch, fonts, img));
 }
+
+/** Ce qu'on lit au portique du sanctuaire : une plaque par étape, puis le vœu. */
+export const PLAQUES = [
+  ...experiences.map((e) => ({ kind: "Expérience", ...e })),
+  ...education.map((e) => ({ kind: "Formation", ...e })),
+  { kind: "Le vœu", title: "", place: "", period: "", text: profile.goal },
+];
+
+const seeded = (n: number) => {
+  const v = Math.sin(n * 12.9898) * 43758.5453;
+  return v - Math.floor(v);
+};
+
+/** Bois clair veiné, à peine bruni sur les bords. */
+function timber(g: Ctx, w: number, h: number, seed: number) {
+  g.fillStyle = "#d9b27c";
+  g.fillRect(0, 0, w, h);
+  for (let i = 0; i < 70; i++) {
+    const y = seeded(i + seed * 91) * h;
+    const bend = (seeded(i * 3.1 + seed) - 0.5) * h * 0.09;
+    g.strokeStyle = `rgba(${seeded(i * 7 + seed) > 0.4 ? "112,66,24" : "255,226,170"},${0.06 + 0.13 * seeded(i * 5 + seed)})`;
+    g.lineWidth = 1 + 3 * seeded(i * 11 + seed);
+    g.beginPath();
+    g.moveTo(0, y);
+    g.bezierCurveTo(w * 0.3, y + bend, w * 0.7, y - bend, w, y + bend * 0.4);
+    g.stroke();
+  }
+}
+
+/** Plaque votive : écrite à l'encre sur le bois, sous le toit en pointe que lui donne sa forme. */
+export function plaqueTexture(i: number, f: Fonts, w: number, h: number, scale: number) {
+  const it = PLAQUES[i];
+  return painted(w * 1000 * scale, h * 1000 * scale, undefined, (g, W, H) => {
+    timber(g, W, H, i + 1);
+    const x = W * 0.075;
+    const wide = W * 0.85;
+    const ink = "#1d120b";
+    g.textBaseline = "alphabetic";
+    g.textAlign = "center";
+    g.fillStyle = "#a3170f";
+    g.font = `400 ${H * 0.082}px ${f.display}`;
+    g.fillText(it.kind, W / 2, H * 0.265);
+    g.textAlign = "left";
+    g.fillStyle = ink;
+    if ("text" in it) {
+      para(g, it.text, x, H * 0.29, wide, H * 0.083, `700 $ ${f.text}`, 1.24);
+      return;
+    }
+    const y = para(g, it.title, x, H * 0.31, wide, H * (it.title.length > 34 ? 0.118 : 0.138), `700 $ ${f.text}`, 1.16);
+    g.fillStyle = "#5a3212";
+    para(g, [it.place, it.period].filter(Boolean).join(" · "), x, Math.max(y + H * 0.04, H * 0.7), wide, H * 0.105, `700 $ ${f.text}`, 1.2);
+  });
+}
+
+/** Lampe posée au bord du trottoir, qui indique la ruelle. */
+export function lampTexture(f: Fonts, w: number, h: number, scale: number) {
+  return painted(w * 900 * scale, h * 900 * scale, undefined, (g, W, H) => {
+    const glow = g.createRadialGradient(W / 2, H * 0.5, W * 0.1, W / 2, H * 0.5, H * 0.62);
+    glow.addColorStop(0, "#fff0cf");
+    glow.addColorStop(1, "#e9a65a");
+    g.fillStyle = glow;
+    g.fillRect(0, 0, W, H);
+    g.textAlign = "center";
+    g.textBaseline = "alphabetic";
+    g.fillStyle = "#a3170f";
+    g.font = `400 ${W * 0.36}px ${f.display}`;
+    g.fillText("小", W / 2, H * 0.24);
+    g.fillText("路", W / 2, H * 0.43);
+    g.fillStyle = "#24130a";
+    g.font = `700 ${fitSize(g, "La ruelle", `700 $ ${f.text}`, W * 0.8, W * 0.2)}px ${f.text}`;
+    g.fillText("La ruelle", W / 2, H * 0.6);
+    g.font = `700 ${fitSize(g, "mon parcours", `700 $ ${f.text}`, W * 0.8, W * 0.2)}px ${f.text}`;
+    g.fillText("mon parcours", W / 2, H * 0.69);
+    g.font = `400 ${W * 0.34}px ${f.text}`;
+    g.fillText("→", W / 2, H * 0.88);
+  });
+}

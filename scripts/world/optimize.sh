@@ -34,6 +34,8 @@ crowd "" 0.2 1024 82 0.00025 &
 crowd -lite 0.15 512 78 0.0006 &
 pack street "$2" medium 16 512 &
 pack shops "$2" high 14 1536
+# La ruelle n'est pas simplifiée : ses murs portent leur lumière sur des sommets coplanaires.
+$T meshopt "$O/alley.glb" "$P/alley.glb" --level high --quantize-position 16 &
 $T meshopt "$O/life.glb" "$2/life.glb" --level medium &
 wait
 ls -la "$2"
