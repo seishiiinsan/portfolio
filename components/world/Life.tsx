@@ -169,6 +169,8 @@ function Steam() {
 
 /** Le chat du quartier : assis sur l'armoire électrique, à hauteur des lanternes, il respire et suit le visiteur du regard. */
 const CAT_SCALE = 1.25;
+/** Couches du pelage, moitié moins sur mobile. */
+const COAT = 18;
 const CAT = { s: 10.15, u: 3.55, y: 1.115 };
 const CAT_YAW = -0.85;
 /** La tête du scan est déjà un peu tournée. */
@@ -209,7 +211,7 @@ function whiskers(skin: THREE.BufferGeometry) {
   return o;
 }
 
-function Cat({ source, season }: { source: THREE.Mesh; season?: SeasonId }) {
+function Cat({ source, season, lite }: { source: THREE.Mesh; season?: SeasonId; lite: boolean }) {
   const mesh = useMemo(() => {
     // Une seule normale par point : la peau ne s'ouvre pas quand il respire.
     const raw = unpack(source);
@@ -217,10 +219,17 @@ function Cat({ source, season }: { source: THREE.Mesh; season?: SeasonId }) {
     const g = mergeVertices(raw, 1e-5);
     g.computeVertexNormals();
     raw.dispose();
+    // Le pelage : la même peau redessinée en couches de plus en plus hautes, trouées entre les poils.
+    const coat = new THREE.InstancedBufferGeometry();
+    coat.setIndex(g.index);
+    for (const name of ["position", "normal"]) coat.setAttribute(name, g.getAttribute(name));
+    coat.setAttribute("aShell", new THREE.InstancedBufferAttribute(Float32Array.from({ length: COAT }, (_, i) => (i < COAT / 2 ? (2 * i) / (COAT - 2) : (2 * (i - COAT / 2) + 1) / COAT)), 1));
+    coat.instanceCount = 1;
     const m = new THREE.ShaderMaterial({
-      uniforms: { ...uniforms(), uTurn: { value: 0 }, uPet: { value: 0 } },
+      uniforms: { ...uniforms(), uTurn: { value: 0 }, uPet: { value: 0 }, uCoat: { value: 0 } },
       side: THREE.DoubleSide, // le scan a de fines coutures : on y voit la peau d'en face, pas la rue
       vertexShader: /* glsl */ `
+        attribute float aShell; varying float vShell;
         uniform float uTurn, uPet; varying vec3 vN, vP, vQ;
         void turn( inout vec3 p, float a ) { float c = cos( a ), s = sin( a ); p.xz = vec2( c * p.x + s * p.z, c * p.z - s * p.x ); }
         ${PULSE_GLSL}
@@ -232,12 +241,16 @@ function Cat({ source, season }: { source: THREE.Mesh; season?: SeasonId }) {
           turn( q, uTurn * head ); turn( n, uTurn * head );
           p = q + vec3( 0.0, 0.0, 0.03 );
           p += n * 0.0022 * ( sin( uTime * 1.9 ) + 0.35 * uPet * sin( uTime * 60.0 ) ) * ( 1.0 - head ) * smoothstep( 0.02, 0.1, p.y );
+          vShell = aShell;
+          // Poil ras sur le museau et les pattes, plus long sur le dos et le poitrail, couché vers le bas.
+          float long_ = mix( 0.0024, 0.0062, smoothstep( 0.02, 0.09, vQ.y ) * ( 1.0 - 0.7 * smoothstep( 0.03, 0.06, vQ.z ) * smoothstep( 0.17, 0.19, vQ.y ) ) );
+          p += ( n * aShell + vec3( 0.0, -0.75, 0.0 ) * aShell * aShell ) * long_;
           vec4 w = modelMatrix * vec4( p * ${CAT_SCALE}, 1.0 );
           vP = w.xyz; vN = mat3( modelMatrix ) * n;
           gl_Position = projectionMatrix * viewMatrix * w;
         }`,
       fragmentShader: /* glsl */ `
-        varying vec3 vN, vP, vQ; uniform float uPet;
+        varying vec3 vN, vP, vQ; varying float vShell; uniform float uPet, uCoat;
         ${PULSE_GLSL}
         ${FOG_GLSL}
         ${FIGURE_LIGHT}
@@ -246,6 +259,15 @@ function Cat({ source, season }: { source: THREE.Mesh; season?: SeasonId }) {
           return mix( mix( mix( hash( i ), hash( i + vec3( 1, 0, 0 ) ), f.x ), mix( hash( i + vec3( 0, 1, 0 ) ), hash( i + vec3( 1, 1, 0 ) ), f.x ), f.y ),
             mix( mix( hash( i + vec3( 0, 0, 1 ) ), hash( i + vec3( 1, 0, 1 ) ), f.x ), mix( hash( i + vec3( 0, 1, 1 ) ), hash( i + vec3( 1, 1, 1 ) ), f.x ), f.y ), f.z ); }
         void main() {
+          if ( vShell > 0.0 ) {
+            // Ni poil sur les yeux ni sur la truffe ; ailleurs, chaque brin s'amincit vers sa pointe.
+            if ( vQ.z > 0.045 ) {
+              vec2 a = ( vQ.xy - vec2( 0.0107, 0.2205 ) ) / vec2( 0.0135, 0.0108 ), b = ( vQ.xy - vec2( -0.0235, 0.2195 ) ) / vec2( 0.008, 0.011 );
+              vec2 q = ( vQ.xy - vec2( -0.0064, 0.2045 ) ) / vec2( 0.0085, 0.0085 );
+              if ( min( min( dot( a, a ), dot( b, b ) ), dot( q, q ) ) < 1.0 ) discard;
+            }
+            if ( ! gl_FrontFacing || noise( vQ * 1650.0 ) * 0.7 + noise( vQ * 620.0 ) * 0.3 < mix( 0.34, 0.74, vShell ) ) discard;
+          }
           vec3 v = cameraPosition - vP;
           float dist = length( v );
           v /= dist;
@@ -263,6 +285,8 @@ function Cat({ source, season }: { source: THREE.Mesh; season?: SeasonId }) {
           float axis = 5.0 * sin( -vP.z / 24.0 );
           vec3 l = street( n, v, vP.x - axis ) * dawn( vP.z ) * ( 0.55 + 0.45 * smoothstep( 0.0, 0.14, vQ.y ) );
           vec3 c = fur * l * 2.4 + pow( 1.0 - max( dot( normalize( vN ), v ), 0.0 ), 3.0 ) * l * 0.16;
+          // Le fond du pelage reste à l'ombre, les pointes accrochent la lumière.
+          c *= uCoat > 0.5 ? 0.5 + 0.85 * vShell : 1.0;
           if ( !gl_FrontFacing ) c = fur * 0.5 * dawn( vP.z );
           // Truffe et bouche.
           if ( vQ.z > 0.045 ) {
@@ -282,8 +306,8 @@ function Cat({ source, season }: { source: THREE.Mesh; season?: SeasonId }) {
           if ( vQ.z > 0.045 && eye < 1.0 ) {
             vec2 e = length( e1 ) < length( e2 ) ? e1 + vec2( 0.1, 0.0 ) : e2 - vec2( 0.1, 0.0 );
             // Pupille en amande, assez ouverte dans la nuit ; iris plus clair au bord, cerné de noir.
-            float pupil = length( vec2( e.x / 0.4, e.y / 0.92 ) );
-            vec3 iris = mix( vec3( 0.3, 0.2, 0.03 ), vec3( 0.95, 0.62, 0.12 ), smoothstep( 0.25, 0.85, length( e ) ) );
+            float pupil = length( vec2( e.x / 0.56, e.y / 0.9 ) );
+            vec3 iris = mix( vec3( 0.2, 0.15, 0.03 ), vec3( 0.5, 0.36, 0.08 ), smoothstep( 0.25, 0.85, length( e ) ) );
             iris *= 0.7 + 0.5 * noise( vec3( atan( e.y, e.x ) * 9.0, 1.0, 1.0 ) );
             iris *= 0.55 + 0.45 * smoothstep( 0.8, -0.1, e.y );
             c = mix( iris, vec3( 0.012 ), max( max( smoothstep( 1.0, 0.86, pupil ), smoothstep( 0.76, 0.96, eye ) ), smoothstep( 0.4, 0.7, uPet ) ) );
@@ -292,7 +316,8 @@ function Cat({ source, season }: { source: THREE.Mesh; season?: SeasonId }) {
           gl_FragColor = vec4( mix( c, HAZE, veil( dist ) ), 1.0 );
           ${OUT}`,
     });
-    const o = new THREE.Mesh(g, m);
+    const o = new THREE.Mesh(coat, m);
+    o.frustumCulled = false; // elle tourne et respire dans le shader
     o.position.set(curveX(CAT.s) + CAT.u, CAT.y, -CAT.s);
     o.rotation.y = CAT_YAW;
     o.layers.enable(DETAIL_LAYER);
@@ -313,6 +338,10 @@ function Cat({ source, season }: { source: THREE.Mesh; season?: SeasonId }) {
   useEffect(() => () => pet.hit.dispose(), [pet]);
   useEffect(() => onCue(({ noise }) => void (noise === "ronron" && (pet.left = PURR))), [pet]);
   useFrame((_, dt) => {
+    // De loin, une seule couche suffit.
+    const near = Math.hypot(world.x - mesh.position.x, world.z - mesh.position.z) < 9;
+    mesh.geometry.instanceCount = near ? (lite ? COAT / 2 : COAT) : 1;
+    mesh.material.uniforms.uCoat.value = near ? 1 : 0;
     const a = Math.atan2(world.x - mesh.position.x, world.z - mesh.position.z) - mesh.rotation.y;
     let turn = THREE.MathUtils.clamp(Math.atan2(Math.sin(a), Math.cos(a)) + SCAN_TURN, -0.7, 1.3);
     const u = mesh.material.uniforms.uTurn;
@@ -337,7 +366,7 @@ export default function Life({ lite, rain, dry }: { lite: boolean; rain: boolean
   const { nodes } = useGlb("/world/life.glb") as unknown as { nodes: Record<string, THREE.Mesh> };
   return (
     <>
-      <Cat source={nodes.cat} season={getSeason()} />
+      <Cat source={nodes.cat} season={getSeason()} lite={lite} />
       <People lite={lite} dry={dry} />
       {!world.reduced && <Steam />}
       {rain && !world.reduced && <Rain count={lite ? 500 : 1700} />}

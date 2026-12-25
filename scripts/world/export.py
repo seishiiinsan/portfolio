@@ -71,31 +71,25 @@ def pbr_material(name):
         p.update(baseColorFactor=[*tint, 1], baseColorTexture=tex(d / "Diffuse.jpg", 1024), metallicRoughnessTexture=tex(d / "arm.jpg", 512))
         m["normalTexture"] = tex(d / "nor_gl.jpg", 512 if name != "wood" else 1024)
         m["occlusionTexture"] = p["metallicRoughnessTexture"]
-    elif name.startswith("prop:"):
-        f = W / "ph" / name[5:]
-        g = json.loads(next(f.glob("*.gltf")).read_text())
-        gm = g["materials"][0]
-        uri = lambda t: f / g["images"][g["textures"][t["index"]]["source"]]["uri"]
-        q = gm["pbrMetallicRoughness"]
-        p.update(baseColorTexture=tex(uri(q["baseColorTexture"]), 512), metallicRoughnessTexture=tex(uri(q["metallicRoughnessTexture"]), 256))
-        m["normalTexture"] = tex(uri(gm["normalTexture"]), 512)
-    elif name in ("scan", "scan_leaf"):
-        t = lambda k, n, mode="RGB": tex(W / "tex" / f"scan_{k}.png", n, mode)
+    elif name.split("_")[0] in ("scan", "kit"):
+        t = lambda k, n, mode="RGB": tex(W / "tex" / f"{name.split('_')[0]}_{k}.png", n, mode)
         p.update(baseColorTexture=t("diffuse", 4096, "RGBA"), metallicRoughnessTexture=t("arm", 1024))
         m["normalTexture"] = t("normal", 2048)
-        if name == "scan_leaf":
+        if name.endswith("_leaf"):
             m.update(alphaMode="MASK", alphaCutoff=0.45, doubleSided=True)
     elif name == "vinyl":
         m["alphaMode"] = "BLEND"
         p.update(baseColorTexture=tex(W / "tex" / "vinyl.png", 1024, "RGBA"), roughnessFactor=0.6, metallicFactor=0)
     elif name in IMAGED:
-        p.update(baseColorTexture=tex(W / "tex" / IMAGED[name], 2048 if name == "books" else 1024), roughnessFactor=0.35 if name == "vending" else 0.6, metallicFactor=0)
+        p.update(baseColorTexture=tex(W / "tex" / IMAGED[name], 2048 if name in ("books", "vending") else 1024), roughnessFactor=0.35 if name == "vending" else 0.6, metallicFactor=0)
         if name == "vending":
-            m["emissiveTexture"] = tex(W / "tex" / "vending_e.png", 1024)
+            m["emissiveTexture"] = tex(W / "tex" / "vending_e.png", 2048)
             m["emissiveFactor"] = [1, 1, 1]
     elif name in PLAIN:
         c, r, mt = PLAIN[name]
         p.update(baseColorFactor=[*c, 1], roughnessFactor=r, metallicFactor=mt)
+        if name.startswith("wall_"):  # le grain du plâtre, sous la couleur unie
+            m["normalTexture"] = tex(W / "ph" / PBR["plaster"][0] / "nor_gl.jpg", 512)
     else:  # lumineux : le site règle l'intensité visible
         img = {"sign": ("signs.png", 2048), "window": ("windows.png", 1024), "tower": ("tower.png", 512), "lantern": ("misc.png", 1024)}.get(name)
         p.update(baseColorFactor=[1, 1, 1, 1], roughnessFactor=0.1, metallicFactor=0)
@@ -129,6 +123,9 @@ def even(P, N, C, radius=0.45):
 
 def add_mesh(name, P, N, U, C, D=None):
     """Soude les coins identiques et ajoute le maillage au fichier en cours."""
+    bare = name in PLAIN and not name.startswith("wall_")  # sans texture : ni place dans l'image, ni couture
+    if bare:
+        U = np.zeros_like(U)
     # Remet dans le bon sens les triangles retournés par la simplification.
     a, b, c = (P[i::3] for i in range(3))
     back = np.repeat((np.cross(b - a, c - a) * (N[::3] + N[1::3] + N[2::3])).sum(1) < 0, 3)
@@ -137,7 +134,7 @@ def add_mesh(name, P, N, U, C, D=None):
     P, N, U = P[order], N[order], U[order]
     C, D = (a if a is None else a[order] for a in (C, D))
     # Objets simplifiés : normales et UV voisines sont confondues puis moyennées.
-    fn, fu = (1.4, 900) if name.startswith("scan") else (60, 4000)
+    fn, fu = (1.4, 900) if name.startswith("scan") else (5, 2000) if name.startswith("kit") else (60, 4000)
     key = np.round(np.hstack([P * 1000, N * fn, U * fu])).astype(np.int64)
     _, first, inv, n = np.unique(key, axis=0, return_index=True, return_inverse=True, return_counts=True)
     N, U, C, D = (a if a is None else (np.stack([np.bincount(inv.ravel(), a[:, i]) for i in range(a.shape[1])], 1) / n[:, None])[inv.ravel()] for a in (N, U, C, D))
@@ -150,12 +147,16 @@ def add_mesh(name, P, N, U, C, D=None):
     idx = idx[(idx[:, 0] != idx[:, 1]) & (idx[:, 1] != idx[:, 2]) & (idx[:, 0] != idx[:, 2])]
     at = dict(
         POSITION=acc(pos, 5126, "VEC3", 34962, min=pos.min(0).tolist(), max=pos.max(0).tolist()),
-        NORMAL=acc(nor, 5126, "VEC3", 34962), TEXCOORD_0=acc(U.astype(np.float32), 5126, "VEC2", 34962),
+        NORMAL=acc(nor, 5126, "VEC3", 34962),
     )
+    if not bare:
+        at["TEXCOORD_0"] = acc(U.astype(np.float32), 5126, "VEC2", 34962)
     if C is not None:
         c = np.sqrt(np.clip(C[first] / RANGE, 0, 1))
         c = np.hstack([c, np.ones((len(c), 1))])
-        at["COLOR_0"] = acc(np.round(c * 65535).astype(np.uint16), 5123, "VEC4", 34962, normalized=True)
+        step = 128 if name.startswith(("scan", "kit")) else 64  # neuf ou dix bits suffisent, et se compressent mieux
+        c = np.round(c * 65535 / step) * step
+        at["COLOR_0"] = acc(np.minimum(c, 65535).astype(np.uint16), 5123, "VEC4", 34962, normalized=True)
     if D is not None:  # ciel, soleil rasant, soleil haut
         d = np.round(np.sqrt(np.clip(D[first], 0, 1)) * 255).astype(np.uint8)
         at["COLOR_1"] = acc(np.hstack([d, np.full((len(d), 1), 255, np.uint8)]), 5121, "VEC4", 34962, normalized=True)
@@ -171,7 +172,7 @@ def write_glb(file, names, split=False):
     for name in names:
         P, N, U = (npz[f"{name}|{c}"] for c in "pnu")
         C, D = npz.get(f"{name}|c"), npz.get(f"{name}|d")
-        if name.startswith("scan"):
+        if name.startswith(("scan", "kit")):
             C = unbury(P, C)
         if name.startswith("wall_"):
             C = even(P, N, C)
@@ -226,7 +227,7 @@ h, w = sky.shape[:2]
 a = (np.arange(w) + 0.5) / w * 2 * math.pi - math.pi + layout["skyTurn"]
 cols = ((0.5 - a / (2 * math.pi)) % 1 * w).astype(int) % w
 top = sky[: h // 2, cols] * np.array([0.62, 0.82, 1.25])
-sqrt8(top, 4.0).save(PUB / "sky.webp", quality=88)
+sqrt8(top, 4.0).save(PUB / "sky.webp", quality=95)
 
 # Autres ciels, ramenés à une clarté moyenne commune ; en plein jour, le soleil se place comme dans daylight.py.
 for name, mean, sun in (("jour", 0.55, math.atan2(0.34, -0.62)), ("couvert", 0.6, 0.0), ("nuit", 0.035, 0.0)):
@@ -240,7 +241,7 @@ for name, mean, sun in (("jour", 0.55, math.atan2(0.34, -0.62)), ("couvert", 0.6
     if name == "nuit":  # un bleu profond plutôt que le gris-vert des lampes au sodium
         s = s * np.array([0.6, 0.78, 1.62])
     im = sqrt8(s * mean / s.mean(), 4.0)
-    im.resize((1536, 384), Image.LANCZOS).save(PUB / f"sky-{name}.webp", quality=84)
+    im.resize((1536, 384), Image.LANCZOS).save(PUB / f"sky-{name}.webp", quality=97 if name == "nuit" else 84)  # sombre, il se couvrirait de carrés
 
 for name, out in (("env", "env"), ("env-jour", "env-jour")):
     e = hdr(OUT / f"{name}.hdr")

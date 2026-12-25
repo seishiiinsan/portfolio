@@ -88,6 +88,8 @@ export default function Hour() {
         gl_FragColor = vec4( c, 1.0 );
         #include <tonemapping_fragment>
         #include <colorspace_fragment>
+        // Un grain imperceptible fond les paliers d'un ciel presque noir.
+        gl_FragColor.rgb += ( fract( sin( dot( gl_FragCoord.xy, vec2( 12.9898, 78.233 ) ) ) * 43758.5453 ) - 0.5 ) / 170.0;
         }`,
     });
   }, [dusk, other]);

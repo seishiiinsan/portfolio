@@ -89,6 +89,29 @@ export function wires(points: number[]) {
   return o;
 }
 
+/** Ce que reflète un objet lisse : le ciel étroit, deux rangées d'enseignes et le bitume mouillé. */
+export const MIRROR = /* glsl */ `
+float grain( vec3 p ) {
+  vec3 i = floor( p ), f = fract( p );
+  f = f * f * ( 3.0 - 2.0 * f );
+  vec4 h = vec4( 0.0, 57.0, 113.0, 170.0 ) + dot( i, vec3( 1.0, 57.0, 113.0 ) );
+  vec4 a = fract( sin( h ) * 43758.5453 ), b = fract( sin( h + 1.0 ) * 43758.5453 );
+  vec4 x = mix( a, b, f.x );
+  vec2 y = mix( x.xz, x.yw, f.y );
+  return mix( y.x, y.y, f.z );
+}
+vec3 mirror( vec3 r ) {
+  float a = atan( r.x, r.z ), wall = smoothstep( 0.12, 0.4, abs( r.x ) );
+  // Bandeaux clairs au-dessus des vitrines, vitrines chaudes dessous.
+  float cut = smoothstep( 0.1, 0.35, sin( a * 11.0 + 2.0 * sin( a * 3.0 ) ) );
+  vec3 hue = mix( vec3( 3.2, 2.5, 1.7 ), vec3( 2.2, 2.6, 3.4 ), 0.5 + 0.5 * sin( a * 5.0 + 1.0 ) );
+  vec3 c = mix( vec3( 0.16, 0.14, 0.3 ), vec3( 0.05, 0.045, 0.06 ), wall );
+  c += hue * cut * wall * smoothstep( 0.2, 0.25, r.y ) * smoothstep( 0.42, 0.36, r.y ) * 1.5;
+  c += vec3( 2.0, 1.3, 0.75 ) * wall * smoothstep( -0.12, 0.0, r.y ) * smoothstep( 0.17, 0.12, r.y ) * ( 0.45 + 0.55 * cut );
+  c = mix( c, vec3( 0.09, 0.08, 0.1 ) + 0.22 * hue * cut * wall, smoothstep( -0.05, -0.3, r.y ) );
+  return c + uVault * ( 0.35 + 0.5 * r.y );
+}`;
+
 /** Objets simples éclairés comme le reste de la rue : chaud côté vitrines, bleu côté ciel. */
 export function painted(color: THREE.ColorRepresentation, gloss = 0, map?: THREE.Texture) {
   return new THREE.ShaderMaterial({
@@ -107,16 +130,22 @@ export function painted(color: THREE.ColorRepresentation, gloss = 0, map?: THREE
       }`,
     fragmentShader: /* glsl */ `
       varying vec3 vN, vP; varying vec2 vUv; uniform vec3 uColor; uniform sampler2D tMap;
+      uniform vec3 uVault;
       ${PULSE_GLSL}
       ${VEIL}
+      ${MIRROR}
       void main() {
         vec3 v = cameraPosition - vP; float d = length( v ); v /= d;
         vec3 n = normalize( vN );
         vec3 l = vec3( 0.42, 0.4, 0.62 ) * ( 0.6 + 0.4 * n.y ) + vec3( 1.1, 0.72, 0.46 ) * pow( 0.5 - 0.5 * n.x, 2.0 );
-        vec3 c = uColor * l${map ? " * texture2D( tMap, vUv ).rgb" : ""};
-        float f = 0.04 + 0.96 * pow( 1.0 - max( dot( n, v ), 0.0 ), 5.0 );
+        // Rien n'est parfaitement uni : un grain fin, des nuances, un peu de poussière en bas.
+        float k = grain( vP * 9.0 ) * 0.5 + grain( vP * 46.0 ) * 0.3 + grain( vP * 190.0 ) * 0.2 * smoothstep( 9.0, 2.0, d );
+        vec3 c = uColor * l${map ? " * texture2D( tMap, vUv ).rgb" : ""} * ( 0.8 + 0.4 * k );
+        c *= mix( 0.6, 1.0, smoothstep( -0.05, 0.42, vP.y + 0.12 * n.y ) );
+        n = normalize( n + ${(0.05 + 0.1 * (1 - Math.min(gloss, 1))).toFixed(3)} * ( vec3( grain( vP * 61.0 ), grain( vP * 61.0 + 7.0 ), grain( vP * 61.0 + 13.0 ) ) - 0.5 ) );
+        float f = 0.045 + 0.7 * pow( 1.0 - max( dot( n, v ), 0.0 ), 5.0 );
         vec3 r = reflect( -v, n );
-        c += ${gloss.toFixed(2)} * ( f * l + pow( max( dot( r, normalize( vec3( -0.5, 0.7, 0.5 ) ) ), 0.0 ), 60.0 ) * vec3( 1.6, 1.3, 1.0 ) );
+        c += ${gloss.toFixed(2)} * f * mirror( r );
         gl_FragColor = vec4( mix( c * dawn( vP.z ), ${HAZE}, veil( d ) ), 1.0 );
         ${OUT}`,
   });

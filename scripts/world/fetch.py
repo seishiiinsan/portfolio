@@ -9,12 +9,11 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from shops_models import MODELS as SHOP_MODELS
+from shops_models import KIT, MODELS as SHOP_MODELS
 
 WORK = Path(sys.argv[1])
 UA = {"User-Agent": "portfolio-build"}
-MODELS = """exterior_aircon_unit trashbag cardboard_box_01 plastic_crate_02 plastic_crate_03
-security_camera_01 utility_box_01 potted_plant_04 metal_stool_01""".split() + [m[0] for m in SHOP_MODELS.values()]
+MODELS = [m[0] for m in (SHOP_MODELS | KIT).values()]
 TEXTURES = """asphalt_02 concrete_pavement long_white_tiles concrete_layers_02 white_plaster_02 brick_wall_10
 rectangular_facade_tiles rectangular_facade_tiles_02 corrugated_iron_02 rounded_square_tiled_wall wood_shutter
 painted_metal_shutter herringbone_parquet terrazzo_tiles oak_veneer_01""".split()

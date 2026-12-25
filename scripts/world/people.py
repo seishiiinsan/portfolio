@@ -18,7 +18,7 @@ from mathutils.bvhtree import BVHTree
 LOOK = "--look" in sys.argv
 ONLY = sys.argv[sys.argv.index("--only") + 1].split(",") if "--only" in sys.argv else None
 PACK = WORK / "makehuman"
-SIZE = 1024
+SIZE = 2048
 FRAMES = 24
 
 # Chacun : morphologie, tenue (nom, teinte ; un 0 en quatrième retire la couleur d'origine), coiffure, accessoire, allure.
@@ -127,7 +127,7 @@ def settle(rig, meshes, carry):
     for s, k in (("l", 1), ("r", -1)):
         upper, lower = (0.16 * k, 0.05, -1), (0.05 * k, -0.24, -1)
         if carry == "umbrella" and s == "r":
-            upper, lower = (0.12 * k, -0.2, -1), (-0.28 * k, -0.95, 0.75)
+            upper, lower = (0.16 * k, -0.2, -1), (-0.06 * k, -0.95, 0.75)
         if carry == "phone" and s == "l":
             upper, lower = (0.1 * k, -0.12, -1), (-0.38 * k, -1, 0.42)
         w[f"upperarm_{s}"] = towards(b[f"upperarm_{s}"], upper)
@@ -189,9 +189,9 @@ def walk(rig, soles, who):
     def turns(p):
         c, s = math.cos(2 * math.pi * p), math.sin(2 * math.pi * p)
         rad = math.radians
-        chest = rot("Z", rad(4.5) * c * size) @ rot("X", lean) @ rot("Y", rad(0.8) * s)
+        chest = rot("Z", rad(6) * c * size) @ rot("X", lean) @ rot("Y", rad(0.8) * s)
         w = {
-            "pelvis": rot("Z", rad(-4.5) * c * size) @ rot("Y", rad(-2.2) * s) @ rot("X", lean * 0.4),
+            "pelvis": rot("Z", rad(-6) * c * size) @ rot("Y", rad(-3.2) * s) @ rot("X", lean * 0.4),
             "spine_01": rot("Z", rad(-1.5) * c * size) @ rot("Y", rad(-0.6) * s) @ rot("X", lean * 0.7),
             "spine_02": rot("Z", rad(1.8) * c * size) @ rot("X", lean),
             "spine_03": chest,
@@ -201,8 +201,8 @@ def walk(rig, soles, who):
         for side, k, q in (("l", 1, p), ("r", -1, p + 0.5)):
             c2 = math.cos(2 * math.pi * (q - 0.03))
             held = (carry == "umbrella" and side == "r") or (carry == "phone" and side == "l")
-            swing = rad(5 - 17 * c2) * size if not held else rad(-1.2 * c2)
-            bend = rad(10 - 9 * math.cos(2 * math.pi * (q - 0.09))) if not held else 0
+            swing = rad(6 - 21 * c2) * size if not held else rad(-1.2 * c2)
+            bend = rad(20 - 15 * math.cos(2 * math.pi * (q - 0.11))) if not held else 0
             w[f"clavicle_{side}"] = chest
             w[f"upperarm_{side}"] = chest @ rot("X", -swing)
             w[f"lowerarm_{side}"] = w[f"upperarm_{side}"] @ rot("X", -bend)
@@ -215,7 +215,7 @@ def walk(rig, soles, who):
             w[f"foot_{side}"] = toe_out @ rot("X", pitch)
             # Au départ du pas, les orteils restent au sol pendant que le talon monte.
             w[f"ball_{side}"] = toe_out @ rot("X", pitch if pitch < 0 else pitch * 0.35)
-        return w, 0.018 * s
+        return w, 0.024 * s
 
     # Hauteur du bassin : le point le plus bas des semelles touche toujours le sol.
     for f in range(FRAMES):
@@ -252,6 +252,7 @@ def surface(o, tint):
     """Matière de cuisson : couleur, creux du tissu et découpe, lus dans les textures d'origine."""
     for mat in o.data.materials:
         mat["cloth"] = o["kind"] in ("cloth", "hat")
+        mat["nature"] = {"skin": 0.2, "hair": 0.35, "brows": 0.35, "lashes": 0.35, "eyes": 0.7}.get(o["kind"], 0.0)
         mat["face"] = o["kind"] in ("eyes", "brows", "lashes")
         nt = mat.node_tree
         images = {n.name: n.image for n in nt.nodes if n.type == "TEX_IMAGE" and n.image}
@@ -342,7 +343,7 @@ def tube(a, b, r, n=6):
 
 def umbrella(grip, cloth):
     """Parapluie ouvert : huit baleines, toile tendue entre elles et creusée au bord."""
-    top = grip + Vector((0.05, 0.06, 0.68))
+    top = grip + Vector((-0.02, 0.09, 0.68))
     axis = (top - grip).normalized()
     q = axis.to_track_quat("Z", "Y")
     R, H, rings, spans = 0.54, 0.2, 6, 24
@@ -361,8 +362,8 @@ def umbrella(grip, cloth):
             a, b = 1 + i * spans + j, 1 + i * spans + (j + 1) % spans
             f.append((a, a + spans, b + spans, b))
     parts = [thing("toile", v, f, flat("toile", cloth), "spine_03")]
-    metal = flat("metal", (0.3, 0.3, 0.32))
-    parts.append(thing("manche", *tube(grip - axis * 0.1, top + axis * 0.05, 0.006), metal, "spine_03"))
+    metal = flat("metal", (0.62, 0.62, 0.66))
+    parts.append(thing("manche", *tube(grip - axis * 0.1, top + axis * 0.05, 0.0085), metal, "spine_03"))
     parts.append(thing("poignee", *tube(grip - axis * 0.14, grip + axis * 0.05, 0.013), flat("poignee", (0.05, 0.03, 0.02)), "spine_03"))
     for k in range(8):
         a = 2 * math.pi * k / 8
@@ -625,7 +626,7 @@ def person(name, who):
     for other in [o for o in bpy.data.objects if o.type == "MESH" and o not in (h, foot)]:
         other.hide_render = True
     img = bake(h, name)
-    # COLOR_0 : rouge, l'occultation ; vert, 0,5 pour l'écran et 1 pour la toile du parapluie ; bleu, 1 sur les vêtements.
+    # COLOR_0 : rouge, l'occultation ; vert, la matière (0,2 peau, 0,35 poil, 0,5 écran, 0,7 œil, 1 toile de parapluie) ; bleu, 1 sur les vêtements.
     me = h.data
     c = np.empty(len(me.loops) * 4, np.float32)
     me.color_attributes["Color"].data.foreach_get("color", c)
@@ -633,7 +634,7 @@ def person(name, who):
     me.loops.foreach_get("vertex_index", li)
     mats = np.empty(len(me.polygons), int)
     me.polygons.foreach_get("material_index", mats)
-    kinds = np.array([{"toile": 1.0, "ecran": 0.5}.get(m.name.split(".")[0], 0.0) for m in me.materials])
+    kinds = np.array([{"toile": 1.0, "ecran": 0.5}.get(m.name.split(".")[0], m.get("nature", 0.0)) for m in me.materials])
     # Une valeur par sommet, sinon chaque coin de triangle deviendrait un sommet distinct.
     n = len(me.vertices)
     point = np.zeros((n, 4), np.float32)

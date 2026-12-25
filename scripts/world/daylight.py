@@ -103,14 +103,14 @@ if __name__ == "__main__":
     PH, TEX, OUT = W / "ph", W / "tex", W / "out"
     src = (HERE / "build.py").read_text()
     part = lambda a, b: src[src.index(a) : src.index(b)]
-    exec("import json, bmesh\n" + part("RANGE = ", "t0 = time.time()"))
+    exec("import json, bmesh\n" + part("RANGE = ", "def log") + "\nSCAN = ('scan', 'kit')\n" + part("def log", "t0 = time.time()"))
     t0 = time.time()
-    exec(part("def prop_images", "data = {k"))
+    exec(part("# --- matériaux Blender", "data = {k"))
     bpy.ops.wm.read_factory_settings(use_empty=True)
     bpy.ops.preferences.addon_enable(module="cycles")
 
     npz = np.load(OUT / "street.npz")
-    names = sorted({k.split("|")[0] for k in npz.files} - SHOP)  # le garni des boutiques reste à la lumière des lampes
+    names = sorted({k.split("|")[0] for k in npz.files} - (SHOP - {"kit", "kit_leaf"}))  # le garni des boutiques reste à la lumière des lampes
     data = {k: tuple(npz[f"{k}|{c}"] for c in "pnu") for k in names}
     objs = {k: make_object(k, *d) for k, d in data.items()}
     ground = objs.pop("ground")

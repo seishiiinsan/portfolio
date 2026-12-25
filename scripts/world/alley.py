@@ -30,12 +30,12 @@ PH, TEX, OUT = args.work / "ph", args.work / "tex", args.work / "out"
 # Reprend de build.py les matériaux, le chargement des modèles et la mise en place de Cycles.
 src = (HERE / "build.py").read_text()
 part = lambda a, b: src[src.index(a) : src.index(b)]
-exec("import re, time\nimport bpy, bmesh\nfrom mathutils import Matrix\nfrom shops_models import MODELS as SHOP_MODELS\n" + part("RANGE = ", "props = {k"))
-exec(part("def prop_images", "data = {k"))
+exec("import re, time\nimport bpy, bmesh\nfrom mathutils import Matrix\nfrom shops_models import KIT, MODELS as SHOP_MODELS\n" + part("RANGE = ", "props = {k"))
+exec(part("# --- matériaux Blender", "data = {k"))
 
 USED = """bar_stool bowl wine_a wine_b wine_c wine_d vase_c vase_d tea_set pot_enamel pot_brass plant_a plant_b
 calathea calathea_b lamp_metal""".split()
-props = {k: load_prop(*PROPS[k]) for k in ("ac", "plant", "crate_y", "crate_r", "carton", "bag")} | {k: load_prop(SHOP_MODELS[k][0], int(SHOP_MODELS[k][1] * 0.6), SHOP_MODELS[k][2], atlas=True) for k in USED}
+props = {k: load_prop(*KIT[k], atlas="kit") for k in KIT} | {k: load_prop(SHOP_MODELS[k][0], int(SHOP_MODELS[k][1] * 0.6), SHOP_MODELS[k][2]) for k in USED}
 bpy.ops.wm.read_factory_settings(use_empty=True)
 bpy.ops.preferences.addon_enable(module="cycles")
 
@@ -414,7 +414,7 @@ for k, o in objs.items():
     a = o.data.color_attributes.new("bake", "FLOAT_COLOR", "CORNER")
     o.data.color_attributes.active_color = a
     select(o)
-    cy.samples = args.samples // 3 if k.startswith("scan") else args.samples
+    cy.samples = args.samples // 3 if k.startswith(("scan", "kit")) else args.samples
     bpy.ops.object.bake(type="DIFFUSE", target="VERTEX_COLORS")
     c = np.empty(len(o.data.loops) * 4, np.float32)
     o.data.color_attributes["bake"].data.foreach_get("color", c)

@@ -4,6 +4,7 @@ import * as THREE from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { useDecor, type Built } from "./decor";
 import { draw, FOG_GLSL, OUT, uniforms } from "./figure";
+import { MIRROR } from "./festive";
 import { DETAIL_LAYER } from "./materials";
 import { PULSE_GLSL, pulse } from "./pulse";
 import { getVisit } from "@/lib/visit";
@@ -30,7 +31,7 @@ function steel(color: THREE.ColorRepresentation, rust: number) {
     uniforms: { ...uniforms(), uColor: { value: new THREE.Color(color) }, uTrain: pulse.train },
     vertexShader: "varying vec3 vP, vN, vL; void main() { vL = position; vec4 w = modelMatrix * vec4( position, 1.0 ); vP = w.xyz; vN = mat3( modelMatrix ) * normal; gl_Position = projectionMatrix * viewMatrix * w; }",
     fragmentShader: /* glsl */ `
-      varying vec3 vP, vN, vL; uniform vec3 uColor; uniform vec2 uTrain;
+      varying vec3 vP, vN, vL; uniform vec3 uColor; uniform vec2 uTrain; uniform float uWet;
       ${PULSE_GLSL}
       ${FOG_GLSL}
       float hash( vec2 p ) { return fract( sin( dot( p, vec2( 12.9898, 78.233 ) ) ) * 43758.5453 ); }
@@ -48,6 +49,16 @@ function steel(color: THREE.ColorRepresentation, rust: number) {
         vec3 l = vec3( 0.16, 0.16, 0.29 ) * ( 0.75 + 0.45 * n.y );
         l += vec3( 1.0, 0.62, 0.42 ) * near * ( 0.32 + 0.55 * max( -n.y, 0.0 ) ) * ( 0.75 + 0.35 * sin( vL.x * 1.7 ) );
         l += vec3( 1.0, 0.86, 0.66 ) * uTrain.y * 0.7 * smoothstep( ${(DECK - 0.2).toFixed(2)}, ${(DECK + 0.8).toFixed(2)}, vP.y );
+        // Rangées de rivets le long des semelles et des raidisseurs, chacun avec son point clair et son ombre.
+        vec2 rivet = vec2( vL.x, vL.y - ${DECK.toFixed(3)} );
+        float row = smoothstep( 0.05, 0.03, abs( abs( rivet.y ) - 0.52 ) ) * step( 0.6, abs( n.z ) );
+        vec2 c = ( vec2( fract( rivet.x / 0.14 ), 0.5 + ( abs( rivet.y ) - 0.52 ) / 0.14 ) - 0.5 ) * 0.14;
+        float dome = smoothstep( 0.02, 0.014, length( c ) ) * row * smoothstep( 22.0, 12.0, d );
+        base *= 1.0 + dome * ( 0.35 - 26.0 * c.y );
+        base *= 1.0 - 0.45 * row * smoothstep( 0.03, 0.02, length( c + vec2( 0.0, 0.008 ) ) ) * ( 1.0 - dome );
+        // L'arête mouillée des semelles prend un reflet.
+        vec3 v = normalize( cameraPosition - vP );
+        l += vec3( 0.5, 0.42, 0.5 ) * pow( 1.0 - abs( dot( n, v ) ), 4.0 ) * ( 0.4 + 0.6 * uWet );
         gl_FragColor = vec4( mix( base * l * dawn( vP.z ), HAZE, veil( d ) ), 1.0 );
         ${OUT}`,
   });
@@ -144,16 +155,26 @@ function skin(map: THREE.Texture) {
     uniforms: { ...uniforms(), tMap: { value: map } },
     vertexShader: "varying vec3 vP, vN; varying vec2 vUv; varying float vU; void main() { vUv = uv; vec4 w = modelMatrix * vec4( position, 1.0 ); vP = w.xyz; vN = mat3( modelMatrix ) * normal; vU = w.x - 5.0 * sin( -w.z / 24.0 ); gl_Position = projectionMatrix * viewMatrix * w; }",
     fragmentShader: /* glsl */ `
-      varying vec3 vP, vN; varying vec2 vUv; varying float vU; uniform sampler2D tMap;
+      varying vec3 vP, vN; varying vec2 vUv; varying float vU; uniform sampler2D tMap; uniform vec3 uVault;
       ${PULSE_GLSL}
       ${FOG_GLSL}
+      ${MIRROR}
       void main() {
         if ( vU < ${(GATE - 2.2).toFixed(2)} ) discard; // passée dans l'immeuble
         vec3 t = texture2D( tMap, vUv ).rgb;
         float lit = smoothstep( 0.1, 0.42, t.r - t.b * 0.82 );
         float d = distance( vP, cameraPosition );
         vec3 l = vec3( 0.2, 0.2, 0.34 ) + vec3( 0.7, 0.48, 0.36 ) * smoothstep( 14.0, 2.0, abs( vU ) );
-        gl_FragColor = vec4( mix( t * mix( l, vec3( 3.4, 3.1, 2.6 ), lit ), HAZE, veil( d ) ), 1.0 );
+        // Inox brossé : traits horizontaux très fins, reflets étirés, crasse sous les baies et au bas de caisse.
+        vec3 n = normalize( vN ), v = normalize( cameraPosition - vP );
+        float brush = grain( vec3( vUv.x * 60.0, vUv.y * 900.0, 1.0 ) );
+        float soot = smoothstep( 0.35, 0.0, vUv.y ) * 0.5 + 0.3 * smoothstep( 0.5, 0.8, grain( vec3( vUv.x * 90.0, vUv.y * 3.0, 4.0 ) ) );
+        vec3 r = reflect( -v, normalize( n + vec3( 0.0, 0.16 * ( brush - 0.5 ), 0.0 ) ) );
+        float f = 0.06 + 0.94 * pow( 1.0 - max( dot( n, v ), 0.0 ), 5.0 );
+        vec3 metal = t * ( 1.0 - 0.6 * soot ) * ( l * ( 0.85 + 0.3 * brush ) + 0.42 * mirror( r ) );
+        // Derrière la vitre, la lumière du wagon baisse vers le plancher ; dessus, un voile de reflet.
+        vec3 inside = t * t * vec3( 3.9, 3.5, 2.9 ) + f * mirror( reflect( -v, n ) );
+        gl_FragColor = vec4( mix( mix( metal, inside, lit ), HAZE, veil( d ) ), 1.0 );
         ${OUT}`,
   });
 }
@@ -239,14 +260,38 @@ function build(lite: boolean): Built {
     const x = i * CAR + CAR / 2;
     const long = CAR - 0.55;
     const list = flanks[i % flank.length];
-    list.push(new THREE.PlaneGeometry(long, TALL).translate(x, y0 + TALL / 2, SIDE), new THREE.PlaneGeometry(long, TALL).rotateY(Math.PI).translate(x, y0 + TALL / 2, -SIDE));
+    // Caisse galbée : elle rentre un peu en bas, et s'arrondit vers le toit.
+    for (const turn of [0, Math.PI]) {
+      const shell = new THREE.PlaneGeometry(long, TALL, 1, 14);
+      const p = shell.getAttribute("position");
+      for (let k = 0; k < p.count; k++) {
+        const h = p.getY(k) / TALL + 0.5;
+        p.setZ(k, -0.07 * Math.max(0, 0.32 - h) - 0.34 * Math.max(0, h - 0.84) ** 1.6 * 6);
+      }
+      shell.computeVertexNormals();
+      list.push(shell.rotateY(turn).translate(x, y0 + TALL / 2, turn ? -SIDE : SIDE));
+    }
     dark.push(box(x - long / 2, x + long / 2, y0 + TALL, y0 + TALL + 0.16, -SIDE + 0.12, SIDE - 0.12));
     dark.push(box(x - long / 2, x + long / 2, y0 - 0.12, y0, -SIDE, SIDE));
-    dark.push(box(x - 5, x + 5, y0 + TALL + 0.16, y0 + TALL + 0.45, -0.8, 0.8));
-    dark.push(box(x - 3, x + 3, y0 - 0.55, y0 - 0.12, -SIDE + 0.1, SIDE - 0.1));
-    for (const b of [-6, 6]) dark.push(box(x + b - 1.2, x + b + 1.2, y0 - 0.6, y0 - 0.1, -SIDE + 0.15, SIDE - 0.15));
+    // Sur le toit, climatiseurs à ailettes ; sous le plancher, coffres inégaux ; aux bouts, bogies et roues.
+    for (const [a, w] of [[-5.4, 2.6], [-1.3, 2.6], [2.8, 2.6]]) {
+      dark.push(box(x + a, x + a + w, y0 + TALL + 0.16, y0 + TALL + 0.42, -0.8, 0.8));
+      for (let k = 0; k < 9; k++) dark.push(box(x + a + 0.2 + k * 0.26, x + a + 0.26 + k * 0.26, y0 + TALL + 0.2, y0 + TALL + 0.44, -0.83, 0.83));
+    }
+    for (const [a, w, h] of [[-3.4, 1.5, 0.42], [-1.7, 0.8, 0.34], [-0.7, 1.9, 0.48], [1.4, 0.7, 0.3], [2.3, 1.2, 0.44]]) dark.push(box(x + a, x + a + w, y0 - 0.12 - h, y0 - 0.1, -SIDE + 0.1, SIDE - 0.1));
+    for (const s of [-1, 1]) {
+      dark.push(box(x - long / 2, x + long / 2, y0 + TALL - 0.2, y0 + TALL - 0.17, s * (SIDE - 0.01) - 0.025, s * (SIDE - 0.01) + 0.025));
+      dark.push(box(x - 5, x + 5, y0 - 0.28, y0 - 0.24, s * (SIDE - 0.09) - 0.02, s * (SIDE - 0.09) + 0.02));
+    }
+    for (const b of [-6, 6]) {
+      dark.push(box(x + b - 1.25, x + b + 1.25, y0 - 0.42, y0 - 0.2, -SIDE + 0.3, SIDE - 0.3));
+      for (const s of [-1, 1]) {
+        dark.push(box(x + b - 0.32, x + b + 0.32, y0 - 0.5, y0 - 0.12, s * (SIDE - 0.24) - 0.07, s * (SIDE - 0.24) + 0.07));
+        for (const e of [-0.85, 0.85]) dark.push(new THREE.CylinderGeometry(0.4, 0.4, 0.1, 18).rotateX(Math.PI / 2).translate(x + b + e, y0 - 0.22, s * 0.62));
+      }
+    }
     dark.push(box(x + long / 2, x + long / 2 + 0.55, y0, y0 + TALL - 0.2, -0.8, 0.8));
-    dark.push(box(x - long / 2 - 0.01, x + long / 2 + 0.01, y0, y0 + TALL, -SIDE + 0.02, SIDE - 0.02));
+    dark.push(box(x - long / 2 - 0.01, x + long / 2 + 0.01, y0, y0 + TALL, -SIDE + 0.13, SIDE - 0.13));
   }
   flanks.forEach((l, i) => add(l, flank[i], cars));
   add(dark, steel("#4d5057", 0.1), cars);

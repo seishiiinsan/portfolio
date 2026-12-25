@@ -17,7 +17,7 @@ from mathutils import Matrix
 
 sys.path.insert(0, str(Path(__file__).parent))
 import street as st  # noqa: E402
-from shops_models import MODELS as SHOP_MODELS  # noqa: E402
+from shops_models import KIT, MODELS as SHOP_MODELS  # noqa: E402
 
 ap = argparse.ArgumentParser()
 ap.add_argument("work", type=Path)
@@ -52,11 +52,12 @@ PLAIN = dict(
     bike=((0.05, 0.12, 0.2), 0.3, 0.2), cone=((0.85, 0.16, 0.03), 0.45, 0), arch=((0.42, 0.03, 0.03), 0.35, 0.1),
     chrome=((0.95, 0.95, 0.95), 0.03, 1), wall_cream=((0.74, 0.68, 0.58), 0.9, 0),
     wall_green=((0.13, 0.21, 0.165), 0.85, 0), wall_red=((0.42, 0.07, 0.05), 0.85, 0), wall_blue=((0.07, 0.14, 0.3), 0.85, 0), backdrop=((0.62, 0.6, 0.56), 0.8, 0),
+    awning=((0.11, 0.135, 0.13), 0.5, 0.35), kawara=((0.05, 0.055, 0.066), 0.36, 0.1),
     soil=((0.05, 0.035, 0.025), 0.95, 0), terracotta=((0.46, 0.2, 0.11), 0.8, 0),
 )
 IMAGED = dict(misc="misc.png", vending="vending.png", books="books.png", paper="paper.png", vinyl="vinyl.png")
-# Matériaux du second fichier, chargé après la rue : le garni des boutiques.
-SHOP = {"scan", "scan_leaf", "books", "paper", "vinyl", "soil", "terracotta", "backdrop"}
+# Matériaux du second fichier, chargé après la rue : le garni des boutiques et des trottoirs.
+SHOP = {"scan", "scan_leaf", "kit", "kit_leaf", "books", "paper", "vinyl", "soil", "terracotta", "backdrop"}
 # nom : (image ou None, couleur, intensité)
 EMIT = dict(
     sign=("signs.png", (1, 1, 1), 5.0), window=("windows.png", (1, 1, 1), 1.7), lantern=("misc.png", (1, 0.62, 0.4), 7.0),
@@ -74,13 +75,6 @@ PANEL_LIGHT = {
     "service:0": (0.25, 0.8, 0.65, 3), "service:1": (1, 0.75, 0.2, 3), "service:2": (0.95, 0.3, 0.25, 3), "service:3": (0.45, 0.5, 1, 3),
 }
 
-PROPS = dict(  # nom : (modèle, triangles visés, objets retenus, matériau exclu)
-    ac=("exterior_aircon_unit", 700, ["exterior_aircon_unit"]), bag=("trashbag", 900, None), carton=("cardboard_box_01", 260, None),
-    crate_y=("plastic_crate_02", 1000, None), crate_r=("plastic_crate_03", 1000, None), camera=("security_camera_01", 800, None),
-    utility=("utility_box_01", 900, None), plant=("potted_plant_04", 1300, None), stool=("metal_stool_01", 450, None),
-)
-
-
 def log(*a):
     print(f"[{time.time() - t0:6.1f}s]", *a, flush=True)
 
@@ -91,7 +85,7 @@ bpy.ops.preferences.addon_enable(module="cycles")
 bpy.ops.preferences.addon_enable(module="io_scene_gltf2")
 
 
-SCAN = json.loads((TEX / "scan.json").read_text())  # place de chaque matière dans l'atlas
+SCAN = {k: json.loads((TEX / f"{k}.json").read_text()) for k in ("scan", "kit")}  # place de chaque matière dans son atlas
 
 
 def weld(o):
@@ -107,16 +101,15 @@ def weld(o):
     me.set_sharp_from_angle(angle=math.radians(48))
 
 
-def load_prop(name, tris, only, atlas=False):
+def load_prop(name, tris, only, atlas="scan"):
     """Charge un modèle, l'allège et renvoie ses coins de triangles posés au sol, centrés, par matériau."""
     before = set(bpy.data.objects)
     bpy.ops.import_scene.gltf(filepath=str(PH / name / f"{name}.gltf"))
     objs = [o for o in bpy.data.objects if o not in before and o.type == "MESH"]
     if only:
-        objs = [o for o in objs if any(k in o.name for k in only)]
+        objs = [o for o in objs if any(k[1:] == o.name.split(".")[0] if k[0] == "=" else k in o.name for k in only)]
     for o in objs:
-        if atlas:
-            weld(o)
+        weld(o)
         o.data.calc_loop_triangles()
     total = sum(len(o.data.loop_triangles) for o in objs)
     for o in objs:
@@ -142,21 +135,18 @@ def load_prop(name, tris, only, atlas=False):
         W = np.array(o.matrix_world)
         pos = co.reshape(-1, 3)[vi] @ W[:3, :3].T + W[:3, 3]
         no = no @ np.linalg.inv(W[:3, :3])
-        if not atlas:
-            out.append((f"prop:{name}", pos, no, uv))
-            continue
         mi = np.empty(n // 3, np.int32)
         me.polygons.foreach_get("material_index", mi)
         for i, slot in enumerate(o.material_slots):
             mat = slot.material.name  # Blender suffixe les homonymes (.001)
-            c = SCAN.get(f"{name}/{mat}") or SCAN.get(f"{name}/{re.sub(r'[.][0-9]{3}$', '', mat)}")
+            c = SCAN[atlas].get(f"{name}/{mat}") or SCAN[atlas].get(f"{name}/{re.sub(r'[.][0-9]{3}$', '', mat)}")
             k = np.repeat(mi == i, 3)
             if not c or not k.any():  # verre des cadres et des lampes : laissé de côté
                 continue
             t = uv[k].reshape(-1, 3, 2)
             t = np.clip(t - np.floor(t.mean(1, keepdims=True)), 0, 1).reshape(-1, 2) * 0.992 + 0.004
             t = np.stack([c["x"] + t[:, 0] * c["s"], 1 - c["y"] - (1 - t[:, 1]) * c["s"]], 1)
-            out.append(("scan_leaf" if c["mask"] else "scan", pos[k], no[k], t))
+            out.append((atlas + "_leaf" * c["mask"], pos[k], no[k], t))
     lo = np.min([p.min(0) for _, p, _, _ in out], 0)
     hi = np.max([p.max(0) for _, p, _, _ in out], 0)
     c = np.array([(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, lo[2]])
@@ -164,7 +154,7 @@ def load_prop(name, tris, only, atlas=False):
     return [(m, p - c, n, u) for m, p, n, u in out]
 
 
-props = {k: load_prop(*v) for k, v in PROPS.items()} | {k: load_prop(*v, atlas=True) for k, v in SHOP_MODELS.items()}
+props = {k: load_prop(*v, atlas="kit") for k, v in KIT.items()} | {k: load_prop(*v) for k, v in SHOP_MODELS.items()}
 bpy.ops.wm.read_factory_settings(use_empty=True)
 bpy.ops.preferences.addon_enable(module="cycles")
 
@@ -172,14 +162,6 @@ street = st.Street(props)
 geo = street.build()
 log("triangles", {k: sum(len(p[0]) for p in v) // 3 for k, v in geo.parts.items()})
 log("matériaux", len(geo.parts), "triangles", sum(len(p[0]) for v in geo.parts.values() for p in v) // 3)
-
-
-def prop_images(name):
-    d = json.loads((PH / name / f"{name}.gltf").read_text())
-    m = d["materials"][0]
-    uri = lambda t: PH / name / d["images"][d["textures"][t["index"]]["source"]]["uri"]
-    p = m["pbrMetallicRoughness"]
-    return uri(p["baseColorTexture"]), uri(m["normalTexture"]), uri(p["metallicRoughnessTexture"])
 
 
 # --- matériaux Blender (cuisson) ------------------------------------------------
@@ -206,10 +188,8 @@ def material(name):
         dif.inputs[0].default_value = (0.05, 0.05, 0.055, 1)
     elif name in PBR:
         nt.links.new(image(PH / PBR[name][0] / "Diffuse.jpg", PBR[name][1]), dif.inputs[0])
-    elif name.startswith("scan"):
-        nt.links.new(image(TEX / "scan_diffuse.png", (1, 1, 1)), dif.inputs[0])
-    elif name.startswith("prop:"):
-        nt.links.new(image(prop_images(name[5:])[0], (1, 1, 1)), dif.inputs[0])
+    elif name.split("_")[0] in SCAN:
+        nt.links.new(image(TEX / f"{name.split('_')[0]}_diffuse.png", (1, 1, 1)), dif.inputs[0])
     elif name in IMAGED:
         nt.links.new(image(TEX / IMAGED[name], (1, 1, 1)), dif.inputs[0])
     elif name in PLAIN:
@@ -229,7 +209,7 @@ def material(name):
         nt.links.new(sh, add.inputs[0])
         nt.links.new(em.outputs[0], add.inputs[1])
         sh = add.outputs[0]
-    if name in ("scan_leaf", "vinyl"):  # découpe des feuilles et des lettres
+    if name in ("scan_leaf", "kit_leaf", "vinyl"):  # découpe des feuilles et des lettres
         tr, mx = nt.nodes.new("ShaderNodeBsdfTransparent"), nt.nodes.new("ShaderNodeMixShader")
         nt.links.new(next(n for n in nt.nodes if n.type == "TEX_IMAGE").outputs[1], mx.inputs[0])
         nt.links.new(tr.outputs[0], mx.inputs[1])
@@ -390,7 +370,7 @@ for k, o in objs.items():
     a = o.data.color_attributes.new("bake", "FLOAT_COLOR", "CORNER")
     o.data.color_attributes.active_color = a
     select(o)
-    cy.samples = args.samples // 3 if k.startswith("scan") else args.samples  # sommets très serrés : le bruit se lisse
+    cy.samples = args.samples // 3 if k.startswith(("scan", "kit")) else args.samples  # sommets très serrés : le bruit se lisse
     bpy.ops.object.bake(type="DIFFUSE", target="VERTEX_COLORS")
     c = np.empty(len(o.data.loops) * 4, np.float32)
     o.data.color_attributes["bake"].data.foreach_get("color", c)
