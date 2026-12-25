@@ -1,7 +1,8 @@
 import * as THREE from "three";
+import { ALLEY_GLSL } from "@/lib/alley";
 import { curveX } from "@/lib/street";
 import { DETAIL_LAYER } from "./materials";
-import { PULSE_GLSL, pulse } from "./pulse";
+import { PULSE_GLSL, hour, pulse } from "./pulse";
 
 // Ce que partagent les objets construits dans le navigateur, sans rien à télécharger :
 // décors de fête (voir lib/season.ts), distributeurs et borne d'arcade.
@@ -10,14 +11,14 @@ export const draw = (i: number, k = 0) => {
   const h = Math.sin(i * 91.3 + k * 217.9) * 43758.5453;
   return h - Math.floor(h);
 };
-export const uniforms = () => ({ uTime: pulse.time, uWake: pulse.wake });
+export const uniforms = () => ({ uTime: pulse.time, uWake: pulse.wake, ...hour });
 
 export const OUT = `
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
 }`;
-export const HAZE = "vec3( 0.0685, 0.0545, 0.1329 )";
-export const VEIL = "float veil( float d ) { d *= 0.0085; return 1.0 - exp( -d * d ); }";
+export const HAZE = "uHaze";
+export const VEIL = "uniform vec3 uHaze; float veil( float d ) { d *= 0.0085; return 1.0 - exp( -d * d ); }";
 
 export type Bulb = { p: THREE.Vector3; color: THREE.Color; size: number };
 export const WARM = new THREE.Color(1, 0.6, 0.24);
@@ -152,6 +153,7 @@ export function falling({ count, tints, size, speed }: Fall) {
     vertexShader: /* glsl */ `
       attribute vec4 aSeed; varying vec2 vQ; varying float vA, vZ, vK, vL; uniform float uAmount;
       ${PULSE_GLSL}
+        ${ALLEY_GLSL}
       const vec3 BOX = vec3( 9.0, 7.0, 20.0 );
       void main() {
         float w = aSeed.w * 6.2831;
@@ -167,7 +169,7 @@ export function falling({ count, tints, size, speed }: Fall) {
         float d = distance( p, cameraPosition );
         p += ( x * position.x + y * position.y ) * ${size.toFixed(4)} * ( 0.7 + 0.6 * aSeed.z );
         float axis = 5.0 * sin( -p.z / 24.0 );
-        vA = smoothstep( 0.8, 1.8, d ) * smoothstep( 18.0, 13.0, d ) * step( abs( p.x - axis ), 3.4 ) * step( 0.0, p.y ) * step( fract( aSeed.w * 13.0 ), uAmount );
+        vA = smoothstep( 0.8, 1.8, d ) * smoothstep( 18.0, 13.0, d ) * max( step( abs( p.x - axis ), 3.4 ), inCourt( p ) ) * step( 0.0, p.y ) * step( fract( aSeed.w * 13.0 ), uAmount );
         vL = 0.55 + 0.45 * abs( cross( x, y ).y );
         vQ = position.xy; vZ = p.z; vK = fract( aSeed.w * 7.0 );
         gl_Position = projectionMatrix * viewMatrix * vec4( p, 1.0 );

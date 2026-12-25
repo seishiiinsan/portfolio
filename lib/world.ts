@@ -25,10 +25,13 @@ export const world = {
   /** Position et direction du visiteur dans la rue, écrites par la caméra, écoutées par le son. */
   x: 0,
   z: 10,
+  eye: 1.62,
   yaw: 0,
   /** Pas franchis depuis l'arrivée (fractionnaire) et allure entre 0 et 1. */
   steps: 0,
   pace: 0,
   /** 0 dans la rue, 1 au milieu d'une boutique. */
   inside: 0,
+  /** 0 dans la rue, 1 au fond de la ruelle. */
+  hidden: 0,
 };

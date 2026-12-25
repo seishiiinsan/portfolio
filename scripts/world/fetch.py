@@ -59,3 +59,6 @@ with ThreadPoolExecutor(6) as ex:
     list(ex.map(texture, TEXTURES))
     list(ex.map(font, FONTS))
 save(files("qwantani_dusk_2_puresky")["hdri"]["2k"]["hdr"]["url"], WORK / "ph" / "sky.hdr")
+# Autres ciels de la journée : plein jour, temps couvert, nuit.
+for name, sky in dict(jour="kloofendal_48d_partly_cloudy_puresky", couvert="kloofendal_overcast_puresky", nuit="qwantani_night_puresky").items():
+    save(files(sky)["hdri"]["2k"]["hdr"]["url"], WORK / "ph" / f"{name}.hdr")

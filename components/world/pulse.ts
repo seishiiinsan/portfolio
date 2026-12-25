@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { CROSS, LINE } from "@/lib/train";
 
 // Ce qui bat dans toute la rue : le temps, et l'allumage à l'arrivée.
 // Les matériaux partagent ces mêmes objets, mis à jour une seule fois par image.
@@ -18,17 +19,70 @@ export const pulse = {
   sky: { value: 1 },
   /** Lueur du ciel quand un feu d'artifice éclate. */
   flash: { value: new THREE.Color(0, 0, 0) },
+  /** Abscisse z du visiteur : les enseignes montent quand il approche. */
+  me: { value: 0 },
+  /** Métro : place de l'avant de la rame, et part de la rame au-dessus de la rue. */
+  train: { value: new THREE.Vector2(0, 0) },
+  /** Derniers pas dans l'eau : x, z, instant, force. */
+  steps: { value: Array.from({ length: 8 }, () => new THREE.Vector4(0, 0, -100, 0)) },
+  /** Frisson des flaques au passage du métro. */
+  shiver: { value: 0 },
 };
+
+/** Lumière de l'heure qu'il est chez le visiteur, tenue à jour par Hour.tsx (voir lib/hour.ts). */
+export const hour = {
+  uVault: { value: new THREE.Color(0, 0, 0) },
+  uLow: { value: new THREE.Color(0, 0, 0) },
+  uHigh: { value: new THREE.Color(0, 0, 0) },
+  uLamps: { value: new THREE.Color(1, 1, 1) },
+  /** Éclat des enseignes, des fenêtres, des réverbères. */
+  uGlow: { value: new THREE.Vector3(1, 1, 1) },
+  uHaze: { value: new THREE.Color(0.0685, 0.0545, 0.1329) },
+  uBoost: { value: 1 },
+  /** 1 quand la rue est trempée, 0 quand elle est sèche. */
+  uWet: { value: 1 },
+};
+
+const turn = [0, 0];
+/** Un pied se pose : l'onde part de là. Visiteur et passants ont chacun leur moitié de la réserve. */
+export function splash(x: number, z: number, power: number, other = false) {
+  const k = Number(other);
+  pulse.steps.value[k * 4 + (turn[k]++ % 4)].set(x, z, pulse.time.value, power);
+}
+
+const f = (v: number) => v.toFixed(4);
+/** Lueur des fenêtres du métro sur la rue : des carrés de lumière qui filent, plus vifs près de la ligne. */
+export const TRAIN_GLSL = /* glsl */ `
+uniform vec2 uTrain;
+vec3 trainLight( vec3 p, vec3 n ) {
+  if ( uTrain.y <= 0.0 ) return vec3( 0.0 );
+  vec3 d = p - vec3( ${f(CROSS.x)}, ${f(LINE.rail + 1.9)}, ${f(CROSS.z)} );
+  vec2 q = vec2( dot( d.xz, vec2( ${f(CROSS.rx)}, ${f(CROSS.rz)} ) ), dot( d.xz, vec2( ${f(-CROSS.rz)}, ${f(CROSS.rx)} ) ) );
+  // Sous le tablier, l'ombre ; puis la lumière descend de biais.
+  float away = length( vec2( q.y, d.y ) );
+  float open_ = smoothstep( 1.6, 4.5, abs( q.y ) );
+  float slide = q.x - uTrain.x + abs( q.y ) * 0.12;
+  float pane = 0.35 + 0.65 * smoothstep( -0.35, 0.35, sin( slide * 2.4 ) ) * smoothstep( 0.02, 0.1, abs( fract( slide / 17.6 ) - 0.5 ) );
+  float facing = 0.5 + 0.5 * max( dot( n, normalize( vec3( 0.0, -d.y, 0.0 ) - vec3( ${f(-CROSS.rz)}, 0.0, ${f(CROSS.rx)} ) * q.y ) ), 0.0 );
+  return vec3( 1.0, 0.9, 0.72 ) * uTrain.y / ( uBoost * uBoost * uBoost ) * open_ * pane * facing * 22.0 / ( 5.0 + away ) * smoothstep( 34.0, 12.0, away );
+}`;
 
 /** Instant où l'allumage atteint l'abscisse z : la lumière part du visiteur et court vers le fond. */
 const DELAY = "clamp( ( 11.0 - z ) / 42.0, 0.0, 2.9 )";
 
 export const PULSE_GLSL = /* glsl */ `
-uniform float uTime, uWake;
+uniform float uTime, uWake, uBoost;
 uniform vec3 uFlash;
+uniform float uMe;
+/** Une enseigne s'avive quand le visiteur arrive à sa hauteur. */
+float greet( float z ) { float d = ( uMe - 4.5 - z ) / 6.5; return 0.88 + 0.62 * exp( -d * d ); }
 float wakeAt( float z ) { return ${DELAY}; }
 /** Part de lumière ambiante déjà revenue à l'abscisse z. */
-float dawn( float z ) { return mix( 0.13, 1.0, smoothstep( 0.0, 1.3, uWake - wakeAt( z ) ) ); }
+float rise( float z ) { return mix( 0.13, 1.0, smoothstep( 0.0, 1.3, uWake - wakeAt( z ) ) ); }
+/** La même, plus forte en plein jour, pour les objets éclairés sans calcul. */
+float dawn( float z ) { return rise( z ) * uBoost; }
+/** Une rue étroite reçoit peu de jour : comme l'œil, on relève l'ombre sans brûler le haut des façades. */
+vec3 lift( vec3 d ) { return d * 5.5 / ( 1.0 + 2.0 * d ); }
 /** Puissance d'une lampe : seat.x = son abscisse, seat.y = son tirage au sort. */
 float power( vec2 seat ) {
   float k = uWake - wakeAt( seat.x ) - seat.y * 0.9;
@@ -46,8 +100,11 @@ float power( vec2 seat ) {
 export function powerAt(z: number, seed: number) {
   const k = pulse.wake.value - Math.min(Math.max((11 - z) / 42, 0), 2.9) - seed * 0.9;
   const on = k < 0 ? 0 : k < 0.06 ? 0.5 : k < 0.14 ? 0 : k < 0.34 ? 0.75 : 1;
-  return 0.035 + 0.965 * on;
+  return (0.035 + 0.965 * on) * hour.uGlow.value.x;
 }
+
+/** Même loi que greet(), pour les objets réglés depuis JavaScript. */
+export const greetAt = (z: number) => 0.88 + 0.62 * Math.exp(-(((pulse.me.value - 4.5 - z) / 6.5) ** 2));
 
 type Shader = { uniforms: Record<string, THREE.IUniform>; vertexShader: string; fragmentShader: string };
 
@@ -58,6 +115,9 @@ export function feed(s: Pick<Shader, "uniforms">) {
   s.uniforms.uSway = pulse.sway;
   s.uniforms.uSnow = pulse.snow;
   s.uniforms.uFlash = pulse.flash;
+  s.uniforms.uMe = pulse.me;
+  s.uniforms.uTrain = pulse.train;
+  Object.assign(s.uniforms, hour);
 }
 
 /**

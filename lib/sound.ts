@@ -1,11 +1,15 @@
+import { inAlley } from "./alley";
+import { now, type Weather } from "./hour";
 import { onCue, type Noise } from "./surprise";
 import { curveX, panes } from "./street";
+import { CAR, CARS, nearestCar, train, tremor } from "./train";
 import { onBurst } from "./newYear";
 import { getSeason, type SeasonId } from "./season";
 import { world } from "./world";
 
 // L'ambiance sonore est entièrement synthétisée : rien à télécharger.
-// Elle ne démarre qu'à la demande et suit la position du visiteur dans la rue.
+// Elle ne démarre qu'à la demande. Chaque bruit a sa place dans la rue : on l'entend de sa vraie
+// direction, qui tourne avec le regard.
 
 const RATE = 22050;
 
@@ -196,7 +200,8 @@ function level(x: Float32Array, rms: number) {
   return x.map((v) => Math.tanh(v * k));
 }
 
-type Source = { x: number; z: number; gain: GainNode; pan: StereoPannerNode; wall: BiquadFilterNode };
+type Source = { x: number; z: number; gain: GainNode; spot: PannerNode; wall: BiquadFilterNode; heard: boolean };
+type Place = { x: number; y?: number; z: number };
 
 export type Ambience = { stop: () => void };
 
@@ -204,9 +209,9 @@ export type Ambience = { stop: () => void };
 const breathe = () => new Promise((r) => setTimeout(r, 30));
 
 /** Monte toute l'ambiance dans un contexte, réel ou de rendu. */
-export async function compose(ctx: BaseAudioContext, season?: SeasonId) {
-  const snow = season === "noel";
-  const dry = season !== undefined && season !== "halloween";
+export async function compose(ctx: BaseAudioContext, season?: SeasonId, light = false, weather: Weather = "pluie") {
+  const snow = weather === "neige";
+  const dry = weather !== "pluie";
   const out = ctx.createGain();
   const limit = ctx.createDynamicsCompressor();
   limit.threshold.value = -12;
@@ -224,7 +229,40 @@ export async function compose(ctx: BaseAudioContext, season?: SeasonId) {
   const outside = ctx.createBiquadFilter();
   outside.type = "lowpass";
   outside.frequency.value = 9000;
-  outside.connect(out);
+  // Dans la rue, il enveloppe ; depuis une boutique, il n'arrive plus que par l'entrée.
+  const around = ctx.createGain();
+  outside.connect(around).connect(out);
+
+  /** Un point de la rue d'où sort un son. La distance est réglée ailleurs : ici, seulement la direction. */
+  const spot = (at: Place, to: AudioNode = outside) => {
+    const p = ctx.createPanner();
+    p.panningModel = light ? "equalpower" : "HRTF";
+    p.rolloffFactor = 0;
+    move(p, at);
+    p.connect(to);
+    return p;
+  };
+  const move = (p: PannerNode, { x, y = 1.4, z }: Place) => {
+    if (p.positionX) {
+      p.positionX.value = x;
+      p.positionY.value = y;
+      p.positionZ.value = z;
+    } else p.setPosition(x, y, z);
+  };
+  /** Comme si le bruit était tout contre le visiteur, devant lui. */
+  const here = (side = 0, y = 1.2): Place => ({ x: world.x - Math.sin(world.yaw) * 0.9 + Math.cos(world.yaw) * side, y, z: world.z - Math.cos(world.yaw) * 0.9 - Math.sin(world.yaw) * side });
+  const door = ctx.createGain();
+  door.gain.value = 0;
+  const entrance = spot(here(), out);
+  outside.connect(door).connect(entrance);
+
+  // Réverbération courte d'une petite pièce, pour la musique une fois entré.
+  const room = ctx.createConvolver();
+  const tail = [3, 8].map((seed) => noise(Math.round(ctx.sampleRate * 0.55), seed).map((v, i) => v * Math.exp(-i / (ctx.sampleRate * 0.09)) * 0.3));
+  room.buffer = buffer(ctx, tail, ctx.sampleRate); // le convolueur exige la cadence du contexte
+  const wet = ctx.createGain();
+  wet.gain.value = 0;
+  room.connect(wet).connect(out);
   const bed = (b: AudioBuffer, volume: number) => {
     const g = ctx.createGain();
     g.gain.value = volume;
@@ -240,7 +278,7 @@ export async function compose(ctx: BaseAudioContext, season?: SeasonId) {
   const made = {} as Record<Tune, AudioBuffer>;
   for (const tune of Object.keys(TUNES) as Tune[]) {
     await breathe();
-    made[tune] = buffer(ctx, [level(snow && tune !== "izakaya" ? (noel ??= carol()) : TUNES[tune](), 0.16)]);
+    made[tune] = buffer(ctx, [level(season === "noel" && tune !== "izakaya" ? (noel ??= carol()) : TUNES[tune](), 0.16)]);
   }
   const sources: Source[] = PLAYING.map(([i, tune], k) => {
     const p = panes[i];
@@ -250,29 +288,31 @@ export async function compose(ctx: BaseAudioContext, season?: SeasonId) {
     wall.Q.value = 0.4;
     const gain = ctx.createGain();
     gain.gain.value = 0;
-    const pan = ctx.createStereoPanner();
     loop(made[tune], wall, k * 3.7);
-    wall.connect(gain).connect(pan).connect(out);
-    return { x: p.center[0], z: p.center[2], gain, pan, wall };
+    // L'enceinte est au fond, un peu en hauteur.
+    const [rx, , rz] = p.right;
+    const at = { x: p.center[0] + rz * 1.3, y: 2.1, z: p.center[2] - rx * 1.3 };
+    const from = spot(at, out);
+    wall.connect(gain);
+    return { ...at, gain, spot: from, wall, heard: false };
   });
 
   const splash = buffer(ctx, [noise(RATE / 2, 7)]);
-  const drip = (when: number, side: number, loud: number) => {
+  const drip = (when: number, at: Place, loud: number) => {
     const o = ctx.createOscillator();
     const g = ctx.createGain();
-    const p = ctx.createStereoPanner();
     const f = 900 + Math.random() * 900;
     o.frequency.setValueAtTime(f, when);
     o.frequency.exponentialRampToValueAtTime(f * 1.7, when + 0.05);
     g.gain.setValueAtTime(0, when);
     g.gain.linearRampToValueAtTime(loud, when + 0.004);
     g.gain.exponentialRampToValueAtTime(0.0001, when + 0.11);
-    p.pan.value = side;
-    o.connect(g).connect(p).connect(outside);
+    o.connect(g).connect(spot(at));
     o.start(when);
     o.stop(when + 0.13);
   };
-  const step = (when: number, side: number, loud: number) => {
+  const step = (when: number, at: Place, loud: number) => {
+    const to = spot({ ...at, y: 0 });
     // Un pas mouillé : le talon, sourd, puis la semelle dans l'eau.
     // Dans la neige, il crisse en deux temps.
     const parts = snow
@@ -286,21 +326,17 @@ export async function compose(ctx: BaseAudioContext, season?: SeasonId) {
       b.frequency.value = f;
       b.Q.value = q;
       const g = ctx.createGain();
-      const p = ctx.createStereoPanner();
-      p.pan.value = side * 0.18;
       g.gain.setValueAtTime(0.0001, when + delay);
       g.gain.exponentialRampToValueAtTime(g0 * loud, when + delay + 0.008);
       g.gain.exponentialRampToValueAtTime(0.0001, when + delay + long);
-      s.connect(b).connect(g).connect(p).connect(outside);
+      s.connect(b).connect(g).connect(to);
       s.start(when + delay, Math.random() * 0.3, long + 0.02);
     }
   };
 
   /** Un feu d'artifice : le coup sourd arrive après la lumière, puis le crépitement. */
-  const boom = (when: number, side: number, loud: number) => {
-    const p = ctx.createStereoPanner();
-    p.pan.value = side;
-    p.connect(outside);
+  const boom = (when: number, at: Place, loud: number) => {
+    const p = spot(at);
     const o = ctx.createOscillator();
     const g = ctx.createGain();
     o.frequency.setValueAtTime(95, when);
@@ -331,10 +367,9 @@ export async function compose(ctx: BaseAudioContext, season?: SeasonId) {
   };
 
   /** Bruits des surprises : ronron, canette qui dégringole, notes de la borne. */
-  const chirp = (kind: Noise, when: number, side: number, loud: number) => {
-    const p = ctx.createStereoPanner();
-    p.pan.value = side;
-    p.connect(outside);
+  const chirp = (kind: Noise, when: number, at: Place = here(), loud = 1) => {
+    if (kind === "pas") return step(when, at, 0.42 * loud);
+    const p = spot(at);
     const note = (type: OscillatorType, at: number, f0: number, f1: number, long: number, gain: number) => {
       const o = ctx.createOscillator();
       const g = ctx.createGain();
@@ -356,8 +391,8 @@ export async function compose(ctx: BaseAudioContext, season?: SeasonId) {
       [784, 988, 1175, 1568].forEach((f, i) => note("triangle", when + i * 0.085, f, f, 0.32, 0.22));
     } else if (kind === "perdu") {
       note("square", when, 420, 90, 0.42, 0.08);
-      drip(when + 0.1, side, 0.12 * loud);
-      drip(when + 0.2, side, 0.09 * loud);
+      drip(when + 0.1, at, 0.12 * loud);
+      drip(when + 0.2, at, 0.09 * loud);
     } else if (kind === "distributeur") {
       note("sine", when, 1760, 1760, 0.12, 0.1);
       // Trois chocs de tôle, puis la canette qui roule.
@@ -397,12 +432,111 @@ export async function compose(ctx: BaseAudioContext, season?: SeasonId) {
     }
   };
 
+  /** Roulement du métro : grondement sourd, souffle des roues, et les joints de rail. */
+  const rumble = ctx.createGain();
+  rumble.gain.value = 0;
+  const above = spot({ x: 0, y: 13, z: 0 });
+  rumble.connect(above);
+  const rolling = noise(RATE * 4, 61);
+  let deep = 0;
+  let mid = 0;
+  loop(buffer(ctx, [seamless(rolling.map((v, i) => {
+    deep += 0.018 * (v - deep);
+    mid += 0.16 * (v - mid);
+    return (deep * 5.2 + (mid - deep) * 0.42) * (1 + 0.25 * Math.sin((i / RATE) * 2 * Math.PI * 7));
+  }), RATE / 2)]), rumble);
+  const clack = (when: number, loud: number) => {
+    for (const [f, q, g0, long] of [[150, 1.2, 0.9, 0.12], [1150, 2.4, 0.3, 0.05]]) {
+      const s = ctx.createBufferSource();
+      s.buffer = splash;
+      const b = ctx.createBiquadFilter();
+      b.type = "bandpass";
+      b.frequency.value = f;
+      b.Q.value = q;
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(g0 * loud, when);
+      g.gain.exponentialRampToValueAtTime(0.0001, when + long);
+      s.connect(b).connect(g).connect(above);
+      s.start(when, Math.random() * 0.3, long + 0.02);
+    }
+  };
+
+  // Les distributeurs ronronnent, tout près seulement.
+  const hum = [-4, 34.7, 64, 93.9].map((s, i) => {
+    const side = [1, -1, 1, -1][i];
+    const at = { x: curveX(s) + side * 3.3, z: -s };
+    const g = ctx.createGain();
+    g.gain.value = 0;
+    [[100, 0.6], [200, 0.25], [301, 0.12]].forEach(([f, v]) => {
+      const o = ctx.createOscillator();
+      const k = ctx.createGain();
+      o.frequency.value = f;
+      k.gain.value = v;
+      o.connect(k).connect(g);
+      o.start();
+    });
+    return { ...at, gain: g, spot: spot({ ...at, y: 0.7 }), heard: false };
+  });
+
+  const [gx, gy, gz] = inAlley(2.6, 13.6, 0.5);
+  const garden = { x: gx, z: gz, gain: ctx.createGain(), spot: spot({ x: gx, y: gy, z: gz }, out), heard: false };
+  garden.gain.gain.value = 0;
+  const stream = ctx.createBiquadFilter();
+  stream.type = "bandpass";
+  stream.frequency.value = 1900;
+  stream.Q.value = 0.8;
+  let trickle = 0;
+  // Le filet d'eau : un souffle clair que des bulles irrégulières font glouglouter.
+  loop(buffer(ctx, [seamless(noise(RATE * 5, 83).map((v, i) => {
+    trickle += 0.0025 * (Math.abs(v) - trickle);
+    return v * (0.35 + 0.65 * Math.sin((i / RATE) * 2 * Math.PI * (9 + 5 * Math.sin((i / RATE) * 7))) ** 2) * (0.4 + trickle);
+  }), RATE / 2)]), stream);
+  stream.connect(garden.gain);
+  const bells = spot({ x: gx, y: 2.3, z: gz }, out);
+  const chime = (when: number, f: number, loud: number) => {
+    for (const [k, v] of [[1, 1], [2.76, 0.35]]) {
+      const o = ctx.createOscillator();
+      const g = ctx.createGain();
+      o.frequency.value = f * k;
+      g.gain.setValueAtTime(0.0001, when);
+      g.gain.exponentialRampToValueAtTime(loud * v, when + 0.004);
+      g.gain.exponentialRampToValueAtTime(0.0001, when + 1.7 / k);
+      o.connect(g).connect(bells);
+      o.start(when);
+      o.stop(when + 1.8 / k);
+    }
+  };
+
+  /** Hors de portée, un son est débranché : il ne coûte plus rien. */
+  const plug = (s: { gain: GainNode; spot: PannerNode; heard: boolean }, near: boolean) => {
+    if (near === s.heard) return;
+    s.heard = near;
+    if (near) s.gain.connect(s.spot);
+    else s.gain.disconnect(s.spot);
+  };
+
+  const ear = ctx.listener;
+  let axles = 0;
   let steps = Math.floor(world.steps);
   let nextDrip = 0.4;
+  let nextChime = 0;
+  /** Musiques qui résonnent dans la pièce où l'on se trouve. */
+  const wetFrom: Source[] = [];
   /** Place les sources autour du visiteur ; en boutique, la rue s'assourdit et la musique s'éclaircit. */
   const update = (at = ctx.currentTime, snap = false) => {
     const set = (p: AudioParam, v: number) => (snap ? p.setValueAtTime(v, at) : p.setTargetAtTime(v, at, 0.12));
-    const { inside } = world;
+    const { inside, hidden } = world;
+    const [fx, fz] = [-Math.sin(world.yaw), -Math.cos(world.yaw)];
+    if (ear.positionX) {
+      set(ear.positionX, world.x);
+      set(ear.positionY, world.eye);
+      set(ear.positionZ, world.z);
+      set(ear.forwardX, fx);
+      set(ear.forwardZ, fz);
+    } else {
+      ear.setPosition(world.x, world.eye, world.z);
+      ear.setOrientation(fx, 0, fz, 0, 1, 0);
+    }
     let near = Infinity;
     let best = -1;
     sources.forEach((s, i) => {
@@ -410,26 +544,59 @@ export async function compose(ctx: BaseAudioContext, season?: SeasonId) {
       if (d < near) [near, best] = [d, i];
     });
     sources.forEach((s, i) => {
-      const dx = s.x - world.x;
-      const dz = s.z - world.z;
-      const d = Math.hypot(dx, dz);
+      const d = Math.hypot(s.x - world.x, s.z - world.z);
+      plug(s, d < 27);
       const reach = d > 26 ? 0 : 1 / (1 + (d / 4.2) ** 2);
       const mine = i === best ? inside : 0;
-      set(s.gain.gain, reach * (0.95 - 0.8 * inside) * (1 - mine) + mine * 0.6);
+      set(s.gain.gain, reach * (0.95 - 0.8 * inside) * (1 - mine) * (1 - 0.8 * hidden) + mine * 0.6);
       set(s.wall.frequency, 260 + 1500 * reach ** 1.5 + mine * 9000);
-      // Droite du visiteur : le regard tourné de `yaw` autour de la verticale.
-      const right = (dx * Math.cos(world.yaw) - dz * Math.sin(world.yaw)) / Math.max(d, 0.5);
-      set(s.pan.pan, Math.max(-0.85, Math.min(0.85, right * 0.85)) * (1 - mine));
+      const echo = i === best && inside > 0;
+      if (echo !== wetFrom.includes(s)) {
+        if (echo) wetFrom.push(s), s.gain.connect(room);
+        else wetFrom.splice(wetFrom.indexOf(s), 1), s.gain.disconnect(room);
+      }
     });
-    set(outside.frequency, 9000 - 8300 * inside);
+    set(wet.gain, 0.5 * inside);
+    set(outside.frequency, 9000 - 8000 * inside - 6200 * hidden);
+    set(around.gain, 1 - 0.94 * inside - 0.6 * hidden);
+    set(door.gain, 0.8 * inside);
+    if (best >= 0 && inside > 0) {
+      const [x, y, z] = panes[PLAYING[best][0]].center;
+      move(entrance, { x, y, z });
+    }
+    for (const h of hum) {
+      const d = Math.hypot(h.x - world.x, h.z - world.z);
+      plug(h, d < 9);
+      set(h.gain.gain, 0.05 / (1 + (d / 1.8) ** 2));
+    }
+    // La cour du sanctuaire : un filet d'eau, et des clochettes de verre que l'air remue.
+    const away = Math.hypot(garden.x - world.x, garden.z - world.z);
+    plug(garden, away < 20);
+    set(garden.gain.gain, 0.16 / (1 + (away / 4) ** 2));
+    if (away < 16 && at > nextChime) {
+      nextChime = at + 2.5 + Math.random() * 5;
+      const loud = 0.05 / (1 + (away / 5) ** 2);
+      for (let i = 0; i < 2 + Math.random() * 2; i++) chime(at + 0.02 + i * (0.09 + 0.2 * Math.random()), [2093, 2349, 2794, 3136, 3520][Math.floor(Math.random() * 5)], loud);
+    }
+    const shake = tremor(-world.z);
+    set(rumble.gain, train.running ? 0.3 * shake + 0.03 * train.over : 0);
+    if (train.running) {
+      move(above, nearestCar());
+      // Quatre essieux par voiture passent au-dessus du même joint.
+      const n = [0, 1, 2, 3].reduce((sum, i) => sum + Math.max(0, Math.min(CARS, Math.floor((-train.head - [1.8, 3.9, 13.7, 15.8][i]) / CAR) + 1)), 0);
+      if (n !== axles) {
+        axles = n;
+        if (n) clack(at + 0.01, 0.4 * shake + 0.02);
+      }
+    } else axles = 0;
     const n = Math.floor(world.steps);
     if (n !== steps) {
       steps = n;
-      if (world.pace > 0.12 && inside < 0.5) step(at + 0.01, n % 2 ? 1 : -1, 0.12 + 0.14 * world.pace);
+      if (world.pace > 0.12 && inside < 0.5) step(at + 0.01, here(n % 2 ? 0.16 : -0.16, 0), 0.12 + 0.14 * world.pace);
     }
     if (!dry && at > nextDrip) {
       nextDrip = at + 0.35 + Math.random() * 1.9;
-      drip(at + 0.02, Math.random() * 1.6 - 0.8, 0.015 + 0.04 * Math.random());
+      drip(at + 0.02, { x: world.x + 5 * (Math.random() - 0.5), y: 0.3 + 2 * Math.random(), z: world.z + 7 * (Math.random() - 0.6) }, 0.015 + 0.04 * Math.random());
     }
   };
   return { out, update, boom, chirp };
@@ -437,18 +604,16 @@ export async function compose(ctx: BaseAudioContext, season?: SeasonId) {
 
 /** Démarre l'ambiance dans un contexte créé pendant le clic : les navigateurs l'exigent. */
 export async function startAmbience(ctx: AudioContext): Promise<Ambience> {
-  const { out, update, boom, chirp } = await compose(ctx, getSeason());
-  const sideOf = (x: number, z: number, distance: number) => ((x - world.x) * Math.cos(world.yaw) - (z - world.z) * Math.sin(world.yaw)) / Math.max(distance, 0.5);
+  const { out, update, boom, chirp } = await compose(ctx, getSeason(), matchMedia("(pointer: coarse)").matches, now().weather);
   const offCue = onCue(({ noise, at }) => {
     if (ctx.state !== "running") return;
-    if (!at) return chirp(noise, ctx.currentTime + 0.01, 0, 1);
+    if (!at) return chirp(noise, ctx.currentTime + 0.01);
     const d = Math.hypot(at.x - world.x, at.z - world.z);
-    chirp(noise, ctx.currentTime + 0.01, Math.max(-0.7, Math.min(0.7, sideOf(at.x, at.z, d))), 1 / (1 + (d / 7) ** 2));
+    chirp(noise, ctx.currentTime + 0.01, at, 1 / (1 + (d / 7) ** 2));
   });
   const offBurst = onBurst(({ x, z, distance, power }) => {
     if (ctx.state !== "running") return;
-    const side = sideOf(x, z, distance);
-    boom(ctx.currentTime + distance / 340, Math.max(-0.7, Math.min(0.7, side * 1.6)), 0.55 * power);
+    boom(ctx.currentTime + distance / 340, { x, y: 30, z }, 0.55 * power);
   });
   out.gain.setValueAtTime(0, ctx.currentTime);
   out.gain.linearRampToValueAtTime(0.9, ctx.currentTime + 1.6);

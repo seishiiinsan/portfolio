@@ -23,6 +23,7 @@ PBR, PLAIN, IMAGED, RANGE = (ns[k] for k in ("PBR", "PLAIN", "IMAGED", "RANGE"))
 SHOP = ns["SHOP"]
 
 npz = dict(np.load(OUT / "street.npz"))
+npz.update({f"{k}|d": v for k, v in np.load(OUT / "daylight.npz").items()})  # lumière du jour, voir daylight.py
 # Les rideaux d'entrée (noren) ont leur propre matériau : le site les fait bouger.
 tri = lambda a: a.reshape(-1, 3, a.shape[1])
 P, U = tri(npz["misc|p"]), tri(npz["misc|u"])
@@ -126,7 +127,7 @@ def even(P, N, C, radius=0.45):
     return out[inv.ravel()]
 
 
-def add_mesh(name, P, N, U, C):
+def add_mesh(name, P, N, U, C, D=None):
     """Soude les coins identiques et ajoute le maillage au fichier en cours."""
     # Remet dans le bon sens les triangles retournés par la simplification.
     a, b, c = (P[i::3] for i in range(3))
@@ -134,12 +135,12 @@ def add_mesh(name, P, N, U, C):
     turn = np.arange(len(P)).reshape(-1, 3)[:, [0, 2, 1]].ravel()
     order = np.where(back, turn, np.arange(len(P)))
     P, N, U = P[order], N[order], U[order]
-    C = None if C is None else C[order]
+    C, D = (a if a is None else a[order] for a in (C, D))
     # Objets simplifiés : normales et UV voisines sont confondues puis moyennées.
     fn, fu = (1.4, 900) if name.startswith("scan") else (60, 4000)
     key = np.round(np.hstack([P * 1000, N * fn, U * fu])).astype(np.int64)
     _, first, inv, n = np.unique(key, axis=0, return_index=True, return_inverse=True, return_counts=True)
-    N, U, C = (a if a is None else (np.stack([np.bincount(inv.ravel(), a[:, i]) for i in range(a.shape[1])], 1) / n[:, None])[inv.ravel()] for a in (N, U, C))
+    N, U, C, D = (a if a is None else (np.stack([np.bincount(inv.ravel(), a[:, i]) for i in range(a.shape[1])], 1) / n[:, None])[inv.ravel()] for a in (N, U, C, D))
     P, N, U = P[first], N[first], U[first].copy()
     U[:, 1] = 1 - U[:, 1]
     pos = np.stack([P[:, 0], P[:, 2], -P[:, 1]], 1).astype(np.float32)
@@ -155,6 +156,9 @@ def add_mesh(name, P, N, U, C):
         c = np.sqrt(np.clip(C[first] / RANGE, 0, 1))
         c = np.hstack([c, np.ones((len(c), 1))])
         at["COLOR_0"] = acc(np.round(c * 65535).astype(np.uint16), 5123, "VEC4", 34962, normalized=True)
+    if D is not None:  # ciel, soleil rasant, soleil haut
+        d = np.round(np.sqrt(np.clip(D[first], 0, 1)) * 255).astype(np.uint8)
+        at["COLOR_1"] = acc(np.hstack([d, np.full((len(d), 1), 255, np.uint8)]), 5121, "VEC4", 34962, normalized=True)
     meshes.append(dict(name=name, primitives=[dict(attributes=at, indices=acc(idx.ravel(), 5125, "SCALAR", 34963), material=len(materials) - 1)]))
     nodes.append(dict(name=name, mesh=len(meshes) - 1))
     print(f"{name:22s} {len(pos):7d} sommets {len(idx):7d} triangles")
@@ -166,7 +170,7 @@ def write_glb(file, names, split=False):
     views, accs, images, textures, materials, meshes, nodes, seen = [], [], [], [], [], [], [], {}
     for name in names:
         P, N, U = (npz[f"{name}|{c}"] for c in "pnu")
-        C = npz[f"{name}|c"] if f"{name}|c" in npz else None
+        C, D = npz.get(f"{name}|c"), npz.get(f"{name}|d")
         if name.startswith("scan"):
             C = unbury(P, C)
         if name.startswith("wall_"):
@@ -181,7 +185,7 @@ def write_glb(file, names, split=False):
         part = np.floor(np.repeat(P.reshape(-1, 3, 3).mean(1)[:, 1], 3) / CHUNK) if split else np.zeros(len(P))
         for k in np.unique(part):
             i = part == k
-            add_mesh(name, P[i], N[i], U[i], None if C is None else C[i])
+            add_mesh(name, P[i], N[i], U[i], None if C is None else C[i], None if D is None else D[i])
     while len(blob) % 4:
         blob.append(0)
     g = dict(
@@ -224,9 +228,24 @@ cols = ((0.5 - a / (2 * math.pi)) % 1 * w).astype(int) % w
 top = sky[: h // 2, cols] * np.array([0.62, 0.82, 1.25])
 sqrt8(top, 4.0).save(PUB / "sky.webp", quality=88)
 
-e = hdr(OUT / "env.hdr")
-e = np.roll(e, -e.shape[1] // 4, axis=1)
-sqrt8(e, 16.0).save(PUB / "env.webp", quality=92)
+# Autres ciels, ramenés à une clarté moyenne commune ; en plein jour, le soleil se place comme dans daylight.py.
+for name, mean, sun in (("jour", 0.55, math.atan2(0.34, -0.62)), ("couvert", 0.6, 0.0), ("nuit", 0.035, 0.0)):
+    s = hdr(W / "ph" / f"{name}.hdr")
+    h, w = s.shape[:2]
+    s = s[: h // 2]
+    peak = np.argmax(s.sum(2).max(0))
+    a = (np.arange(w) + 0.5) / w * 2 * math.pi - math.pi + (2 * math.pi * (0.5 - peak / w) - sun)
+    s = s[:, ((0.5 - a / (2 * math.pi)) % 1 * w).astype(int) % w]
+    s = np.minimum(s, np.percentile(s, 99.7))
+    if name == "nuit":  # un bleu profond plutôt que le gris-vert des lampes au sodium
+        s = s * np.array([0.6, 0.78, 1.62])
+    im = sqrt8(s * mean / s.mean(), 4.0)
+    im.resize((1536, 384), Image.LANCZOS).save(PUB / f"sky-{name}.webp", quality=84)
+
+for name, out in (("env", "env"), ("env-jour", "env-jour")):
+    e = hdr(OUT / f"{name}.hdr")
+    e = np.roll(e, -e.shape[1] // 4, axis=1)
+    sqrt8(e, 16.0).save(PUB / f"{out}.webp", quality=92)
 
 # Reflets des vitres, rangés sur quatre colonnes dans l'ordre de layout["panes"].
 pw, ph = layout["probe"]["w"], layout["probe"]["h"]
@@ -241,6 +260,10 @@ for _ in range(2):  # lisse le bruit de cuisson : l'éclairage du sol varie lent
     for ax in (0, 1):
         L = sum(np.roll(L, k, ax) * g for k, g in ((-1, 0.27), (0, 0.46), (1, 0.27)))
 sqrt8(L, 4.0).save(PUB / "ground-light.webp", quality=86)
+D = np.load(OUT / "ground_day.npy")
+for ax in (0, 1):
+    D = sum(np.roll(D, k, ax) * g for k, g in ((-1, 0.27), (0, 0.46), (1, 0.27)))
+sqrt8(D, 1.0).save(PUB / "ground-day.webp", quality=86)
 g = Image.open(W / "tex" / "ground.png")
 g.save(PUB / "ground-mask.webp", quality=78)
 for k, f in (("diffuse", "Diffuse"), ("normal", "nor_gl"), ("arm", "arm")):

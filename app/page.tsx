@@ -103,6 +103,7 @@ export default function Home() {
               <Timeline title="Expériences" items={experiences} />
               <Timeline title="Formation" items={education} />
             </div>
+            <EnterShop id="ruelle">Entrer dans la ruelle du parcours</EnterShop>
           </div>
         </section>
 
@@ -116,6 +117,7 @@ export default function Home() {
             {profile.links.map((l) => (
               <a key={l.href} href={l.href} target="_blank" rel="noreferrer">{l.label}</a>
             ))}
+            <a className="credit" href="https://open-meteo.com/" target="_blank" rel="noreferrer">Météo : Open-Meteo</a>
           </div>
         </section>
       </main>

@@ -5,8 +5,8 @@ import { panes } from "./street";
 export const SHOPS = ["sivat", "onbo", "rinku"] as const;
 export type ShopId = (typeof SHOPS)[number];
 /** Surprises dont on s'approche sans quitter la rue, et leur arrêt de caméra (fractionnaire). */
-export const NEARBY = { arcade: 2.5, chat: 0.72 };
-/** Là où l'on peut s'arrêter : une boutique, la borne d'arcade ou le chat. */
+export const NEARBY = { arcade: 2.5, chat: 0.72, ruelle: 4.7 };
+/** Là où l'on peut s'arrêter : une boutique, la borne d'arcade, le chat ou la ruelle. */
 export type PlaceId = ShopId | keyof typeof NEARBY;
 export const isShop = (id: string): id is ShopId => (SHOPS as readonly string[]).includes(id);
 

@@ -1,15 +1,19 @@
 "use client";
 import { useFrame } from "@react-three/fiber";
-import { useEffect, useMemo } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import * as THREE from "three";
 import { clone } from "three/examples/jsm/utils/SkeletonUtils.js";
 import { stroll, stroller, type Stroller } from "@/lib/crowd";
+import { now } from "@/lib/hour";
+import { cue, say } from "@/lib/surprise";
+import { getVisit } from "@/lib/visit";
 import { curveSlope, curveX } from "@/lib/street";
 import { world } from "@/lib/world";
 import { FIGURE_LIGHT, FOG_GLSL, OUT, uniforms } from "./figure";
 import { useGlb } from "./load";
 import { DETAIL_LAYER } from "./materials";
-import { PULSE_GLSL } from "./pulse";
+import { PULSE_GLSL, splash } from "./pulse";
+import { touchable } from "./touch";
 
 type Look = { who: string; cloth?: [number, number, number] };
 /** Qui se promène, dans quelle teinte. Les premiers sont ceux de la version mobile. */
@@ -87,6 +91,13 @@ function clothing(map: THREE.Texture, cloth: [number, number, number]) {
   });
 }
 
+/** Les noms se répètent d'un passant à l'autre : le chargeur les a numérotés. */
+const bone = (root: THREE.Object3D, name: string) => {
+  let found: THREE.Object3D | undefined;
+  root.traverse((o) => void (!found && new RegExp(`^${name}(_\\d+)?$`).test(o.name) && (found = o)));
+  return found!;
+};
+
 /** Ombre douce sous les pieds : sans elle, on flotte. */
 function shadow() {
   return new THREE.Mesh(
@@ -109,7 +120,102 @@ type Walker = Stroller & {
   action: THREE.AnimationAction;
   /** Durée d'un cycle de marche dans le fichier. */
   length: number;
+  manners: Manners;
 };
+
+/** Ce que chacun fait en croisant le visiteur : tous regardent, certains s'inclinent, d'autres font signe. */
+type Manners = {
+  bones: Record<"spine_02" | "neck_01" | "head" | "upperarm_r" | "lowerarm_r" | "hand_r", THREE.Object3D>;
+  /** Pose de la marche, à rendre avant l'image suivante : sinon les gestes s'accumuleraient. */
+  rest: Map<THREE.Object3D, THREE.Quaternion>;
+  gesture: "salut" | "main";
+  look: number;
+  turn: number;
+  tilt: number;
+  /** Secondes écoulées du geste en cours, -1 sinon, et délai avant de resaluer. */
+  since: number;
+  again: number;
+  foot: number;
+};
+const BONES = ["spine_02", "neck_01", "head", "upperarm_r", "lowerarm_r", "hand_r"] as const;
+/** Mains prises par un parapluie : on salue de la tête. */
+const BUSY = new Set(["tailleur", "costume"]);
+const EVENING = ["Bonsoir !", "Konbanwa !", "Belle soirée à vous", "Bonne promenade !"];
+const DAY = ["Bonjour !", "Konnichiwa !", "Belle journée à vous", "Bonne promenade !"];
+const LASTS = { salut: 1.7, main: 2.3 };
+
+const v1 = new THREE.Vector3();
+const v2 = new THREE.Vector3();
+const q1 = new THREE.Quaternion();
+const q2 = new THREE.Quaternion();
+const body = new THREE.Quaternion();
+const X = new THREE.Vector3(1, 0, 0);
+const Y = new THREE.Vector3(0, 1, 0);
+const ease = (a: number, b: number, x: number) => {
+  const t = Math.min(1, Math.max(0, (x - a) / (b - a)));
+  return t * t * (3 - 2 * t);
+};
+
+/** Tourne un os autour d'un axe du corps, quel que soit son propre repère. */
+function twist(bone: THREE.Object3D, axis: THREE.Vector3, angle: number) {
+  q1.setFromAxisAngle(v1.copy(axis).applyQuaternion(body), angle);
+  bone.parent!.getWorldQuaternion(q2);
+  bone.quaternion.premultiply(q2.clone().invert().multiply(q1).multiply(q2));
+}
+/** Amène un os vers une direction du corps. */
+function aim(bone: THREE.Object3D, child: THREE.Object3D, to: THREE.Vector3, amount: number) {
+  bone.getWorldPosition(v1);
+  child.getWorldPosition(v2).sub(v1).normalize();
+  q1.identity().slerp(new THREE.Quaternion().setFromUnitVectors(v2, to.clone().normalize().applyQuaternion(body)), amount);
+  bone.parent!.getWorldQuaternion(q2);
+  bone.quaternion.premultiply(q2.clone().invert().multiply(q1).multiply(q2));
+}
+
+function greet(w: Walker, me: number, dt: number) {
+  const m = w.manners;
+  const dx = world.x - w.root.position.x;
+  const dz = world.z - w.root.position.z;
+  const d = Math.hypot(dx, dz);
+  const a = Math.atan2(dx, dz) - w.root.rotation.y;
+  const angle = Math.atan2(Math.sin(a), Math.cos(a));
+  const free = !getVisit();
+  // On remarque qui vient en face ; de dos, on ne jette un œil que tout près.
+  const notice = free && w.s - me > 0.3 && d < (Math.abs(angle) < 1.5 ? 8.5 : 2.6) && Math.abs(angle) < 2.3;
+  m.look += ((notice ? 1 : 0) - m.look) * (1 - Math.exp(-dt * 3.2));
+  m.turn += (THREE.MathUtils.clamp(angle, -1.15, 1.15) - m.turn) * (1 - Math.exp(-dt * 5));
+  m.tilt += (THREE.MathUtils.clamp((1.55 - world.eye) / Math.max(d, 1), -0.2, 0.2) - m.tilt) * (1 - Math.exp(-dt * 5));
+  m.again -= dt;
+  if (m.since < 0 && notice && m.again <= 0 && d < 4.6 && Math.abs(angle) < 1.1) hail(w);
+  if (m.since >= 0 && (m.since += dt) > LASTS[m.gesture]) m.since = -1;
+  if (m.look < 0.01 && m.since < 0) return;
+
+  const { bones } = m;
+  for (const b of BONES) {
+    let kept = m.rest.get(bones[b]);
+    if (!kept) m.rest.set(bones[b], (kept = new THREE.Quaternion()));
+    kept.copy(bones[b].quaternion);
+  }
+  w.root.updateMatrixWorld();
+  w.root.getWorldQuaternion(body);
+  if (m.since >= 0 && m.gesture === "salut") {
+    const bow = ease(0, 0.45, m.since) * (1 - ease(0.95, LASTS.salut, m.since));
+    twist(bones.spine_02, X, 0.24 * bow);
+    twist(bones.neck_01, X, 0.3 * bow);
+  }
+  if (m.since >= 0 && m.gesture === "main") {
+    const up = ease(0, 0.5, m.since) * (1 - ease(1.7, LASTS.main, m.since));
+    const swing = Math.sin(m.since * 11) * 0.3 * ease(0.35, 0.6, m.since);
+    aim(bones.upperarm_r, bones.lowerarm_r, new THREE.Vector3(-0.55, -0.62, 0.5), up);
+    aim(bones.lowerarm_r, bones.hand_r, new THREE.Vector3(-0.28 + swing, 1, 0.3), up);
+  }
+  twist(bones.neck_01, Y, m.turn * 0.4 * m.look);
+  twist(bones.head, Y, m.turn * 0.6 * m.look);
+  twist(bones.head, X, m.tilt * m.look);
+}
+function hail(w: Walker) {
+  w.manners.since = 0;
+  w.manners.again = 25;
+}
 
 export default function People({ lite, dry }: { lite: boolean; dry: boolean }) {
   const gltf = useGlb(lite ? "/world/people-lite.glb" : "/world/people.glb");
@@ -135,10 +241,15 @@ export default function People({ lite, dry }: { lite: boolean; dry: boolean }) {
       const mixer = new THREE.AnimationMixer(root);
       const clip = gltf.animations.find((a) => a.name === who)!;
       const action = mixer.clipAction(clip).play();
-      return { root, mixer, action, length: clip.duration, ...stroller(i, root.userData.stride as number) };
+      const manners: Manners = {
+        bones: Object.fromEntries(BONES.map((b) => [b, bone(root, b)])) as Manners["bones"],
+        rest: new Map(), gesture: BUSY.has(who) || i % 2 ? "salut" : "main", look: 0, turn: 0, tilt: 0, since: -1, again: 0, foot: 0,
+      };
+      return { root, mixer, action, length: clip.duration, manners, ...stroller(i, root.userData.stride as number) };
     });
     return { group, walkers };
   }, [gltf, lite, dry]);
+  const hits = useRef<(THREE.Group | null)[]>([]);
   useEffect(
     () => () => {
       for (const w of walkers) {
@@ -158,8 +269,10 @@ export default function People({ lite, dry }: { lite: boolean; dry: boolean }) {
   useFrame((_, delta) => {
     const me = -world.z;
     if (!world.reduced) stroll(walkers, Math.min(delta, 0.1), me, world.x - curveX(me), world.inside > 0.1);
-    for (const w of walkers) {
+    const dt = Math.min(delta, 0.1);
+    for (const [i, w] of walkers.entries()) {
       w.root.visible = w.s - me > -5;
+      if (hits.current[i]) hits.current[i]!.visible = w.root.visible;
       if (!w.root.visible) continue;
       const slope = curveSlope(w.s);
       const n = Math.hypot(1, slope);
@@ -167,8 +280,39 @@ export default function People({ lite, dry }: { lite: boolean; dry: boolean }) {
       // Le corps regarde où il va ; le modèle marche vers +z, donc vers le visiteur.
       w.root.rotation.y = w.angle - Math.atan(slope);
       w.action.time = ((w.walked / w.stride) % 1) * w.length;
+      for (const [bone, q] of w.manners.rest) bone.quaternion.copy(q);
+      w.manners.rest.clear();
       w.mixer.update(0);
+      if (hits.current[i]) hits.current[i]!.position.copy(w.root.position);
+      if (world.reduced) continue;
+      if (w.s - me < 12) greet(w, me, dt);
+      // Ses pas rident les flaques et s'entendent quand il est proche.
+      const foot = Math.floor((w.walked / w.stride) * 2);
+      if (foot !== w.manners.foot) {
+        w.manners.foot = foot;
+        const near = Math.abs(w.s - me);
+        if (near < 11) splash(w.root.position.x, w.root.position.z, 0.5, true);
+        if (near < 9) cue("pas", { x: w.root.position.x, z: w.root.position.z });
+      }
     }
   });
-  return <primitive object={group} />;
+  return (
+    <>
+      <primitive object={group} />
+      {walkers.map((w, i) => (
+        <group key={i} ref={(o) => void (hits.current[i] = o)}>
+          <mesh
+            visible={false}
+            position={[0, 0.88, 0]}
+            {...touchable(() => {
+              hail(w);
+              say((now().day > 0.5 ? DAY : EVENING)[i % 4]);
+            }, 9)}
+          >
+            <cylinderGeometry args={[0.34, 0.34, 1.75, 8]} />
+          </mesh>
+        </group>
+      ))}
+    </>
+  );
 }

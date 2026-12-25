@@ -5,106 +5,42 @@ import { Bloom, DepthOfField, EffectComposer, Noise, SMAA, ToneMapping, Vignette
 import { BlendFunction, ToneMappingMode, type DepthOfFieldEffect } from "postprocessing";
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentType, type RefObject } from "react";
 import * as THREE from "three";
+import { now } from "@/lib/hour";
 import { report } from "@/lib/progress";
 import { computeStops, curveSlope, curveX, panels, smooth } from "@/lib/street";
 import { getSeason, type SeasonId } from "@/lib/season";
 import { enter, getVisit, inShop, isShop, type PlaceId } from "@/lib/visit";
 import { CHAPTERS, world } from "@/lib/world";
+import Alley, { alleyPose } from "./Alley";
 import Arcade, { arcadePose } from "./Arcade";
 import Glass from "./Glass";
 import Ground from "./Ground";
+import Hour from "./Hour";
 import Life, { catPose } from "./Life";
 import Boards, { boardPose } from "./Boards";
 import { useGlb, warm } from "./load";
 import { DETAIL_LAYER, prepareStreet } from "./materials";
 import { linkFor, panelTexture, type Fonts } from "./panels";
-import { AWAKE, powerAt, pulse } from "./pulse";
+import { AWAKE, greetAt, powerAt, pulse, splash } from "./pulse";
 import { touchable } from "./touch";
+import Train from "./Train";
 import Vending from "./Vending";
 
-type Weather = "neige" | "sec" | "pluie";
-/** Décor de chaque fête, chargé seulement pendant celle-ci (dates dans lib/season.ts). `sky` : clarté du ciel. */
-const DECOR: Record<SeasonId, { Decor: ComponentType<{ lite: boolean }>; weather: Weather; sky: number }> = {
-  "nouvel-an": { Decor: lazy(() => import("./NewYear")), weather: "sec", sky: 0.16 },
-  noel: { Decor: lazy(() => import("./Christmas")), weather: "neige", sky: 1 },
-  "saint-valentin": { Decor: lazy(() => import("./Valentine")), weather: "sec", sky: 0.8 },
-  paques: { Decor: lazy(() => import("./Easter")), weather: "sec", sky: 1.1 },
-  cerisiers: { Decor: lazy(() => import("./Blossom")), weather: "sec", sky: 1 },
-  halloween: { Decor: lazy(() => import("./Halloween")), weather: "pluie", sky: 0.3 },
+/** Décor de chaque fête, chargé seulement pendant celle-ci (dates et temps dans lib/season.ts). */
+const DECOR: Record<SeasonId, ComponentType<{ lite: boolean }>> = {
+  "nouvel-an": lazy(() => import("./NewYear")),
+  noel: lazy(() => import("./Christmas")),
+  "saint-valentin": lazy(() => import("./Valentine")),
+  paques: lazy(() => import("./Easter")),
+  cerisiers: lazy(() => import("./Blossom")),
+  halloween: lazy(() => import("./Halloween")),
 };
+const Snow = lazy(() => import("./Snow"));
 
+/** Brume de l'heure bleue ; Hour.tsx l'accorde ensuite à l'heure du visiteur. */
 const FOG = "#4a4266";
 /** Au-dessus de 1, le panneau rayonne légèrement (bloom) tout en restant lisible. */
 const PANEL_GLOW = 1.12;
-
-/** Décode une image encodée en racine carrée vers des valeurs linéaires HDR. */
-function decode(img: HTMLImageElement, range: number) {
-  const c = document.createElement("canvas");
-  c.width = img.width;
-  c.height = img.height;
-  const g = c.getContext("2d", { willReadFrequently: true })!;
-  g.drawImage(img, 0, 0);
-  const px = g.getImageData(0, 0, c.width, c.height).data;
-  const out = new Float32Array(px.length);
-  const row = c.width * 4;
-  for (let y = 0; y < c.height; y++)
-    for (let i = 0; i < row; i++) {
-      const v = px[y * row + i] / 255;
-      out[(c.height - 1 - y) * row + i] = i % 4 === 3 ? 1 : v * v * range;
-    }
-  const t = new THREE.DataTexture(out, c.width, c.height, THREE.RGBAFormat, THREE.FloatType);
-  t.mapping = THREE.EquirectangularReflectionMapping;
-  t.minFilter = t.magFilter = THREE.LinearFilter;
-  t.needsUpdate = true;
-  return t;
-}
-
-function Surroundings() {
-  const { gl, scene } = useThree();
-  const env = useLoader(THREE.ImageLoader, "/world/env.webp");
-  const sky = useLoader(THREE.TextureLoader, "/world/sky.webp");
-
-  useLayoutEffect(() => {
-    const src = decode(env, 16);
-    const pm = new THREE.PMREMGenerator(gl);
-    const rt = pm.fromEquirectangular(src);
-    scene.environment = rt.texture;
-    src.dispose();
-    pm.dispose();
-    return () => {
-      scene.environment = null;
-      rt.dispose();
-    };
-  }, [env, gl, scene]);
-
-  const material = useMemo(() => {
-    sky.colorSpace = THREE.NoColorSpace;
-    sky.wrapS = THREE.RepeatWrapping;
-    sky.generateMipmaps = false;
-    sky.minFilter = THREE.LinearFilter;
-    return new THREE.ShaderMaterial({
-      side: THREE.BackSide,
-      depthWrite: false,
-      uniforms: { tSky: { value: sky }, uSky: pulse.sky, uFlash: pulse.flash, haze: { value: new THREE.Color(FOG) } },
-      vertexShader: `varying vec3 d; void main(){ d = position; vec4 p = projectionMatrix * mat4( mat3( viewMatrix ) ) * vec4( position, 1.0 ); gl_Position = p.xyww; }`,
-      fragmentShader: `varying vec3 d; uniform sampler2D tSky; uniform vec3 haze, uFlash; uniform float uSky;
-        void main(){ vec3 n = normalize( d ); float h = max( n.y, 0.0 );
-        vec2 uv = vec2( atan( -n.z, n.x ) / 6.2831853 + 0.5, asin( h ) / 1.5707963 );
-        vec3 c = texture2D( tSky, uv ).rgb; c = c * c * 4.0; c *= 0.95 / ( 1.0 + 1.1 * dot( c, vec3( 0.3, 0.5, 0.2 ) ) );
-        c = mix( haze * 1.2, c, smoothstep( 0.0, 0.16, h ) ) * uSky + uFlash * 0.12;
-        gl_FragColor = vec4( c, 1.0 );
-        #include <tonemapping_fragment>
-        #include <colorspace_fragment>
-        }`,
-    });
-  }, [sky]);
-
-  return (
-    <mesh material={material} renderOrder={-1} frustumCulled={false}>
-      <sphereGeometry args={[10, 48, 24]} />
-    </mesh>
-  );
-}
 
 /** Les panneaux d'un projet font entrer dans sa boutique ; celui du contact ouvre un courriel. */
 function opener(key: string) {
@@ -129,7 +65,7 @@ function Panels({ fonts, scale }: { fonts: Fonts; scale: number }) {
   );
   useEffect(() => () => items.forEach((i) => (i.material.map!.dispose(), i.material.dispose())), [items]);
   useFrame(() => {
-    for (const { material, p, seed } of items) material.color.setScalar(PANEL_GLOW * powerAt(p.center[2], seed));
+    for (const { material, p, seed } of items) material.color.setScalar(PANEL_GLOW * powerAt(p.center[2], seed) * (0.9 + 0.16 * greetAt(p.center[2])));
   });
 
   return items.map(({ key, p, m, material, open }) => (
@@ -155,6 +91,7 @@ function Pulse() {
   useFrame((_, delta) => {
     const dt = Math.min(delta, 0.1);
     if (!world.reduced) pulse.time.value += dt;
+    pulse.me.value = world.z;
     // Qui se met en marche n'attend pas : l'allumage presse le pas avec lui.
     if (pulse.wake.value < AWAKE) pulse.wake.value += dt * (world.target > 0.02 ? 4 : 1);
   });
@@ -165,6 +102,10 @@ const EYE = 1.62;
 /** Longueur d'un pas, et cadence maximale quand on défile vite (pas par seconde). */
 const STRIDE = 0.8;
 const CADENCE = 2.1;
+
+/** Durée d'une approche, en secondes : la ruelle se parcourt à pied. */
+const APPROACH = 2.7;
+const WALK = 8;
 
 /** Point d'une courbe lisse passant par quatre points, départ et arrivée compris. */
 function along(p: THREE.Vector3[], t: number, out: THREE.Vector3) {
@@ -193,7 +134,7 @@ function CameraRig({ focus }: { focus: RefObject<DepthOfFieldEffect | null> }) {
     cam.updateProjectionMatrix();
     return computeStops(cam.fov, aspect);
   }, [camera, size]);
-  const tmp = useMemo(() => ({ look: new THREE.Vector3(), dir: new THREE.Vector3(), p: new THREE.Vector2(), s: NaN, t: 0, blur: 0, shop: null as PlaceId | null, go: getVisit() ? 1 : 0, eye: new THREE.Vector3(), at: new THREE.Vector3(), way: [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()], from: new THREE.Quaternion() }), []);
+  const tmp = useMemo(() => ({ look: new THREE.Vector3(), dir: new THREE.Vector3(), p: new THREE.Vector2(), s: NaN, t: 0, walk: 0, ahead: new THREE.Vector3(), blur: 0, shop: null as PlaceId | null, go: getVisit() ? 1 : 0, foot: 0, dirNow: new THREE.Vector3(), eye: new THREE.Vector3(), at: new THREE.Vector3(), way: [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()], from: new THREE.Quaternion() }), []);
   // Au doigt, le « pointeur » saute d'un toucher à l'autre : le regard ne le suit pas.
   const mouse = useMemo(() => matchMedia("(hover: hover) and (pointer: fine)").matches, []);
 
@@ -243,15 +184,28 @@ function CameraRig({ focus }: { focus: RefObject<DepthOfFieldEffect | null> }) {
       const h = Math.min(Math.max(dt, 0.001), 0.1);
       if (mouse) tmp.p.lerp(pointer, 1 - Math.exp(-h * 2.8));
       // Balancement de la marche, d'autant plus net qu'on avance ; à l'arrêt, une simple respiration.
-      const speed = Number.isNaN(tmp.s) ? 0 : Math.abs(s - tmp.s) / h;
+      const speed = (Number.isNaN(tmp.s) ? 0 : Math.abs(s - tmp.s) / h) + tmp.walk;
       world.pace += (Math.min(speed / 1.6, 1) - world.pace) * (1 - Math.exp(-h * 4));
       world.steps += Math.min(speed / STRIDE, CADENCE) * h;
       tmp.t += h;
       const beat = world.steps * Math.PI;
+      // Le pied se pose un peu devant : l'onde s'élargit et remonte dans le champ de vision.
+      const foot = Math.floor(world.steps);
+      if (foot !== tmp.foot) {
+        tmp.foot = foot;
+        const side = foot % 2 ? 0.16 : -0.16;
+        if (!getVisit() && !tmp.walk) splash(cam.position.x + side + (curveX(s + 1.7) - curveX(s)), cam.position.z - 1.7, 0.45 + 0.55 * world.pace);
+      }
       const sideways = (Math.sin(beat) * 0.016 * world.pace + Math.sin(tmp.t * 0.5) * 0.004) / n;
       cam.position.x += sideways;
       cam.position.z -= sideways * curveSlope(s);
       cam.position.y += (Math.abs(Math.sin(beat)) - 0.5) * 0.026 * world.pace + Math.sin(tmp.t * 1.1) * 0.003;
+    }
+    if (!world.reduced && pulse.shiver.value > 0) {
+      // Le métro passe : la rue tremble à peine sous les pieds.
+      const jolt = pulse.shiver.value * 0.0075;
+      cam.position.y += jolt * (Math.sin(tmp.t * 61) + 0.6 * Math.sin(tmp.t * 87 + 1));
+      cam.position.x += jolt * 0.5 * Math.sin(tmp.t * 73);
     }
     tmp.s = s;
     tmp.look.copy(cam.position).add(tmp.dir);
@@ -266,14 +220,27 @@ function CameraRig({ focus }: { focus: RefObject<DepthOfFieldEffect | null> }) {
     // Visite : la caméra longe l'enseigne, passe par la première travée et se tourne vers le caisson.
     const visit = getVisit();
     if (visit) tmp.shop = visit;
-    const go = world.reduced ? (visit ? 1 : 0) : Math.min(1, Math.max(0, tmp.go + (Math.min(dt, 0.1) / 2.7) * (visit ? 1 : -1)));
+    const go = world.reduced ? (visit ? 1 : 0) : Math.min(1, Math.max(0, tmp.go + (Math.min(dt, 0.1) / (tmp.shop === "ruelle" ? WALK : APPROACH)) * (visit ? 1 : -1)));
     tmp.go = go;
     // Devant une surprise, on reste dans la rue : le son et les passants ne changent pas.
     world.inside = tmp.shop && isShop(tmp.shop) ? go : 0;
+    world.hidden = tmp.shop === "ruelle" ? smooth(0.2, 0.75, go) : 0;
     if (tmp.shop && go > 0) {
       const [outside, pane, stand] = tmp.way;
-      const e = go * go * go * (go * (go * 6 - 15) + 10);
-      if (!isShop(tmp.shop)) {
+      let e = go * go * go * (go * (go * 6 - 15) + 10);
+      let turn = smooth(0.08, 0.8, e);
+      if (tmp.shop === "ruelle") {
+        // On marche d'un pas égal, le regard droit devant, puis il se pose sur les plaques.
+        e = smooth(0, 1, go);
+        const pose = alleyPose(cam.aspect);
+        along([cam.position, ...pose.way], e, tmp.eye);
+        const d = tmp.eye.distanceTo(tmp.ahead);
+        tmp.walk = d < 1 && dt > 0 ? Math.min(d / Math.min(Math.max(dt, 0.001), 0.1), 3) : 0;
+        tmp.ahead.copy(tmp.eye);
+        if (!world.reduced) tmp.eye.y += (Math.abs(Math.sin(world.steps * Math.PI)) - 0.5) * 0.026 * world.pace;
+        tmp.at.lerpVectors(pose.ahead, pose.center, smooth(0.6, 0.97, e));
+        turn = smooth(0.01, 0.2, e);
+      } else if (!isShop(tmp.shop)) {
         const pose = tmp.shop === "arcade" ? arcadePose(cam.aspect) : catPose();
         tmp.at.copy(pose.center);
         along([cam.position, pose.before, pose.eye], e, tmp.eye);
@@ -289,16 +256,20 @@ function CameraRig({ focus }: { focus: RefObject<DepthOfFieldEffect | null> }) {
       tmp.from.copy(cam.quaternion);
       cam.position.copy(tmp.eye);
       cam.lookAt(tmp.at);
-      const loose = isShop(tmp.shop) ? 1 : 0.25;
+      const loose = isShop(tmp.shop) || tmp.shop === "ruelle" ? 1 : 0.25;
       cam.rotateY(-tmp.p.x * 0.1 * loose);
       cam.rotateX(tmp.p.y * 0.05 * loose);
       // Le regard se tourne vers la boutique avant que le corps n'y entre.
-      const turn = smooth(0.08, 0.8, e);
       cam.quaternion.slerpQuaternions(tmp.from, cam.quaternion.clone(), turn);
-    } else if (!visit) tmp.shop = null;
+    } else {
+      tmp.walk = 0;
+      if (!visit) tmp.shop = null;
+    }
     world.x = cam.position.x;
+    world.eye = cam.position.y;
     world.z = cam.position.z;
-    world.yaw = Math.atan2(-(tmp.dir.x), -tmp.dir.z) - tmp.p.x * 0.17 * free;
+    cam.getWorldDirection(tmp.dirNow);
+    world.yaw = Math.atan2(-tmp.dirNow.x, -tmp.dirNow.z);
 
     // Mise au point sur la boutique devant laquelle on s'arrête ; le reste s'adoucit.
     const lens = focus.current;
@@ -391,10 +362,7 @@ export default function World({ lite, fonts, onReady }: { lite: boolean; fonts: 
   const [effects, setEffects] = useState(!lite);
   const [{ Decor, weather }] = useState(() => {
     const id = getSeason();
-    const season = id ? DECOR[id] : { Decor: null, weather: "pluie" as Weather, sky: 1 };
-    pulse.sky.value = season.sky;
-    pulse.snow.value = season.weather === "neige" ? 1 : 0;
-    return season;
+    return { Decor: id ? DECOR[id] : null, weather: now().weather };
   });
   const rain = weather === "pluie";
   const [lens, setLens] = useState(!lite);
@@ -424,13 +392,16 @@ export default function World({ lite, fonts, onReady }: { lite: boolean; fonts: 
       <CameraRig focus={focus} />
       <Suspense fallback={null}>
         <Pulse />
-        <Surroundings />
+        <Hour />
         <Panels fonts={fonts} scale={lite ? 0.75 : 1} />
         <Street url={lite ? "/world/street-lite.glb" : "/world/street.glb"} shops={lite ? "/world/shops-lite.glb" : "/world/shops.glb"} reflection={lite ? 0.35 : 0.5} rain={world.reduced || !rain ? 0 : 1} />
         <Life lite={lite} rain={rain} dry={weather === "sec"} />
+        <Alley street={lite ? "/world/street-lite.glb" : "/world/street.glb"} shops={lite ? "/world/shops-lite.glb" : "/world/shops.glb"} fonts={fonts} scale={lite ? 0.7 : 1} />
+        <Train lite={lite} />
         <Vending />
         <Arcade fonts={fonts} />
         {Decor && <Decor lite={lite} />}
+        {weather === "neige" && getSeason() !== "noel" && <Snow lite={lite} />}
         <Boards fonts={fonts} scale={lite ? 0.75 : 1} />
         <Warmup onDone={start} />
         <Ready onReady={onReady} />

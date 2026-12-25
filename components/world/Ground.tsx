@@ -3,7 +3,7 @@ import { useFrame, useLoader, useThree } from "@react-three/fiber";
 import { useEffect, useMemo } from "react";
 import * as THREE from "three";
 import { BAKED_GAIN } from "./materials";
-import { PULSE_GLSL, SNOW_GLSL, pulse } from "./pulse";
+import { PULSE_GLSL, SNOW_GLSL, TRAIN_GLSL, hour, pulse } from "./pulse";
 
 const vert = /* glsl */ `
 #include <common>
@@ -29,9 +29,13 @@ varying vec2 vUvStreet;
 varying vec3 vWorld;
 varying vec4 vRefl;
 uniform sampler2D tDiffuse, tNormal, tArm, tMask, tLight, tRefl;
-uniform float uRain;
+uniform float uRain, uShiver, uWet;
+uniform sampler2D tDay;
+uniform vec3 uVault, uLow, uHigh, uLamps;
+uniform vec4 uSteps[ 8 ];
 ${PULSE_GLSL}
 ${SNOW_GLSL}
+${TRAIN_GLSL}
 
 vec2 hash2( vec2 p ) { return fract( sin( vec2( dot( p, vec2( 127.1, 311.7 ) ), dot( p, vec2( 269.5, 183.3 ) ) ) ) * 43758.5453 ); }
 
@@ -48,13 +52,30 @@ vec2 drops( vec2 p, float cell, float speed ) {
   return d / r * sin( ring * 70.0 ) * exp( -ring * ring * 900.0 ) * ( 1.0 - t ) * ( 1.0 - t );
 }
 
+/** Ondes laissées par les pas, qui s'élargissent et meurent. */
+vec2 wakes( vec2 p ) {
+  vec2 sum = vec2( 0.0 );
+  for ( int i = 0; i < 8; i ++ ) {
+    float age = uTime - uSteps[ i ].z;
+    if ( age > 3.4 ) continue;
+    vec2 d = p - uSteps[ i ].xy;
+    float r = length( d ) + 1e-3, ring = r - age * 1.55;
+    if ( abs( ring ) > 0.7 ) continue;
+    sum += d / r * sin( ring * 21.0 ) * exp( -ring * ring * 9.0 ) * exp( -age * 0.85 ) * min( r * 2.0, 1.0 ) * uSteps[ i ].w;
+  }
+  return sum;
+}
+
 vec3 refl( vec2 uv, float lod ) { return min( textureLod( tRefl, uv, lod ).rgb, vec3( 14.0 ) ); }
 
 void main() {
   vec2 st = vWorld.xz / 2.3;
   vec3 mask = texture2D( tMask, vUvStreet ).rgb;
   vec3 light = texture2D( tLight, vUvStreet ).rgb;
-  light = light * light * ${(4 * BAKED_GAIN).toFixed(2)} * dawn( vWorld.z ) + uFlash * 0.7;
+  light = light * light * ${(4 * BAKED_GAIN).toFixed(2)} * rise( vWorld.z ) * uLamps + uFlash * 0.7 + trainLight( vWorld, vec3( 0.0, 1.0, 0.0 ) ) * 0.5;
+  vec3 day = texture2D( tDay, vUvStreet ).rgb;
+  day = lift( day * day );
+  light += day.r * uVault + day.g * uLow + day.b * uHigh;
   vec3 arm = texture2D( tArm, st ).rgb;
   vec3 albedo = texture2D( tDiffuse, st ).rgb * 0.62;
   // Variation à grande échelle, pour casser la répétition.
@@ -63,7 +84,9 @@ void main() {
   float paint = mask.r * ( 0.55 + 0.45 * arm.r );
   albedo = mix( albedo, vec3( 0.5, 0.5, 0.47 ), paint * 0.85 );
 
-  float puddle = smoothstep( 0.12, 0.62, mask.g + ( 0.5 - arm.r ) * 0.25 );
+  float puddle = smoothstep( 0.12, 0.62, mask.g + ( 0.5 - arm.r ) * 0.25 - 0.55 * ( 1.0 - uWet ) );
+  // Sec, le bitume s'éclaircit et ne brille presque plus.
+  albedo *= mix( 1.55, 1.0, uWet );
   vec3 toCam = cameraPosition - vWorld;
   float dist = length( toCam );
   vec3 V = toCam / dist;
@@ -71,6 +94,9 @@ void main() {
   vec2 n = ( texture2D( tNormal, st ).xy * 2.0 - 1.0 ) * ( 1.0 - puddle ) * 0.55;
   // Frémissement discret de l'eau.
   n += puddle * 0.006 * vec2( sin( vWorld.x * 9.0 + uTime * 1.3 + sin( vWorld.z * 7.0 ) ), cos( vWorld.z * 11.0 - uTime * 1.1 ) );
+  if ( dist < 14.0 ) n += wakes( vWorld.xz ) * ( 0.03 + 0.58 * puddle ) * ( 1.0 - smoothstep( 8.0, 14.0, dist ) );
+  // Le métro passe : l'eau frissonne en vagues serrées.
+  if ( uShiver > 0.001 ) n += uShiver * puddle * 0.09 * vec2( sin( vWorld.x * 34.0 + uTime * 41.0 ) * sin( vWorld.z * 23.0 ), sin( vWorld.z * 37.0 - uTime * 38.0 ) * sin( vWorld.x * 19.0 ) );
   if ( uRain > 0.0 && dist < 16.0 ) {
     vec2 wet = drops( vWorld.xz, 0.21, 1.5 ) + drops( vWorld.xz + 5.3, 0.33, 1.1 );
     n += wet * uRain * ( 0.12 + 0.5 * puddle ) * ( 1.0 - smoothstep( 6.0, 16.0, dist ) );
@@ -79,7 +105,7 @@ void main() {
   float cosT = saturate( dot( N, V ) );
   float rough = mix( 0.3 + 0.35 * arm.g, 0.02, puddle );
   float F = 0.028 + 0.972 * pow( 1.0 - cosT, 5.0 );
-  F *= mix( 0.62, 1.0, puddle );
+  F *= mix( 0.62, 1.0, puddle ) * mix( 0.22, 1.0, max( uWet, puddle ) );
 
   // Une surface rugueuse étire les reflets vers l'observateur : on moyenne une
   // colonne d'échantillons pris dans les mipmaps du rendu miroir.
@@ -119,8 +145,8 @@ const BASE = "/world/";
 /** Chaussée mouillée : la scène est rendue une seconde fois en miroir, puis floutée selon l'humidité. */
 export default function Ground({ source, scale, rain }: { source: THREE.Mesh; scale: number; rain: number }) {
   const { gl, scene, size, viewport } = useThree();
-  const [diffuse, normal, arm, mask, light] = useLoader(THREE.TextureLoader, [
-    `${BASE}asphalt-diffuse.webp`, `${BASE}asphalt-normal.webp`, `${BASE}asphalt-arm.webp`, `${BASE}ground-mask.webp`, `${BASE}ground-light.webp`,
+  const [diffuse, normal, arm, mask, light, day] = useLoader(THREE.TextureLoader, [
+    `${BASE}asphalt-diffuse.webp`, `${BASE}asphalt-normal.webp`, `${BASE}asphalt-arm.webp`, `${BASE}ground-mask.webp`, `${BASE}ground-light.webp`, `${BASE}ground-day.webp`,
   ]);
 
   const target = useMemo(
@@ -141,12 +167,12 @@ export default function Ground({ source, scale, rain }: { source: THREE.Mesh; sc
       t.wrapS = t.wrapT = THREE.RepeatWrapping;
       t.anisotropy = 12;
     }
-    for (const t of [mask, light]) {
+    for (const t of [mask, light, day]) {
       t.flipY = false;
       t.colorSpace = THREE.NoColorSpace;
       t.anisotropy = 12;
     }
-    for (const t of [diffuse, normal, arm, mask, light]) t.needsUpdate = true;
+    for (const t of [diffuse, normal, arm, mask, light, day]) t.needsUpdate = true;
     const m = new THREE.ShaderMaterial({
       vertexShader: vert,
       fragmentShader: frag,
@@ -160,6 +186,10 @@ export default function Ground({ source, scale, rain }: { source: THREE.Mesh; sc
     m.uniforms.uWake = pulse.wake;
     m.uniforms.uFlash = pulse.flash;
     m.uniforms.uSnow = pulse.snow;
+    m.uniforms.uTrain = pulse.train;
+    m.uniforms.uSteps = pulse.steps;
+    m.uniforms.uShiver = pulse.shiver;
+    Object.assign(m.uniforms, hour, { tDay: { value: day } });
     m.uniforms.uRain = { value: rain };
     Object.assign(m.uniforms.tDiffuse, { value: diffuse });
     Object.assign(m.uniforms.tNormal, { value: normal });
@@ -173,7 +203,7 @@ export default function Ground({ source, scale, rain }: { source: THREE.Mesh; sc
     g.matrixAutoUpdate = false;
     g.matrix.copy(source.matrixWorld);
     return g;
-  }, [source, diffuse, normal, arm, mask, light, target, rain]);
+  }, [source, diffuse, normal, arm, mask, light, day, target, rain]);
 
   useEffect(() => {
     const k = viewport.dpr * scale;

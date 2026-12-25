@@ -1,6 +1,8 @@
 import * as THREE from "three";
+import { ALLEY, ALLEY_GLSL } from "@/lib/alley";
 import { BAKED_RANGE } from "@/lib/street";
-import { BREEZE, PULSE_GLSL, SNOW_GLSL, feed, seatLamps, swayProject } from "./pulse";
+import { LINE } from "@/lib/train";
+import { BREEZE, PULSE_GLSL, SNOW_GLSL, TRAIN_GLSL, feed, seatLamps, swayProject } from "./pulse";
 
 /** Relève l'éclairage cuit à l'exposition choisie pour l'image. */
 export const BAKED_GAIN = 1.9;
@@ -18,13 +20,28 @@ const GLOW_COLOR: Record<string, [number, number, number]> = {
   bulb: [1, 0.74, 0.46], spot: [1, 0.86, 0.68],
 };
 
+/** Percées faites après coup dans la rue calculée : le portail où s'engouffre le métro, et l'entrée de la ruelle. */
+const GATES = /* glsl */ `
+{
+  float u = vStreet.x - 5.0 * sin( -vStreet.z / 24.0 );
+  if ( u < -3.0 && u > -4.9 && vStreet.y > ${(LINE.rail - 1.1).toFixed(2)} && vStreet.y < ${(LINE.rail + 4.5).toFixed(2)} && abs( vStreet.z + 0.2 * ( u + 3.9 ) + ${(LINE.s - 0.75).toFixed(2)} ) < 2.45 ) discard;
+  if ( u > 3.3 && u < 13.0 && vStreet.y < ${ALLEY.top.toFixed(2)} && abs( vStreet.z + ${ALLEY.s.toFixed(2)} ) < 5.0 ) {
+    vec2 a = alley( vStreet );
+    if ( a.x > ${ALLEY.x0.toFixed(2)} && a.x < ${ALLEY.x1.toFixed(2)} && a.y > -0.2 && a.y < 8.5 ) discard;
+  }
+}`;
+
 /** Neige posée sur tout ce qui regarde le ciel, dehors et hors des auvents. */
-const SNOWFALL = /* glsl */ `
+const SNOWFALL = (inside: boolean) => /* glsl */ `
 if ( uSnow > 0.0 ) {
   float side = abs( vStreet.x - 5.0 * sin( -vStreet.z / 24.0 ) );
   float out_ = 1.0 - step( 4.05, side ) * step( vStreet.y, 2.74 );
   out_ *= 1.0 - step( 110.0, -vStreet.z ) * step( vStreet.y, 3.0 ); // le bar qui ferme la rue
   float open_ = 1.0 - 0.8 * step( 3.1, side ) * step( vStreet.y, 2.25 );
+  ${inside ? `vec2 a = alley( vStreet );
+  // Dans la ruelle, seule la cour reçoit la neige ; elle épargne le pied des toits.
+  out_ = step( ${ALLEY.court.toFixed(1)}, a.y ) * step( a.y, 60.0 ); open_ = 0.85;
+  if ( a.y < 0.0 && vStreet.y > 2.5 ) out_ = 1.0;` : ""}
   float up = inverseTransformDirection( normal, viewMatrix ).y;
   float edge = 0.18 * ( snowNoise( vStreet.xz * 9.0 ) - 0.5 );
   float snow = uSnow * out_ * open_ * smoothstep( 0.5, 0.78, up + edge );
@@ -38,32 +55,38 @@ if ( uSnow > 0.0 ) {
  * encodé en racine carrée. On l'injecte comme irradiance ; l'environnement ne sert
  * plus qu'aux reflets, atténués là où la lumière n'arrive pas.
  */
-function bakedLighting(m: THREE.MeshStandardMaterial, move = "") {
+function bakedLighting(m: THREE.MeshStandardMaterial, move = "", alley = false) {
   m.onBeforeCompile = (s) => {
     feed(s);
     s.vertexShader = s.vertexShader
-      .replace("#include <common>", `#include <common>\nvarying vec3 vStreet;\n${move && `uniform float uTime;\n${BREEZE}`}`)
-      .replace("#include <project_vertex>", `${swayProject(move)}\nvStreet = street.xyz;`);
+      .replace("#include <common>", `#include <common>\nvarying vec3 vStreet;\n${move && `uniform float uTime;\n${BREEZE}`}\nattribute vec4 color_1;\nvarying vec3 vDay;`)
+      .replace("#include <project_vertex>", `${swayProject(move)}\nvStreet = street.xyz;\nvDay = color_1.rgb;`);
     s.fragmentShader = s.fragmentShader
-      .replace("#include <common>", `#include <common>\nvarying vec3 vStreet;\n${PULSE_GLSL}\n${SNOW_GLSL}`)
-      .replace("#include <normal_fragment_maps>", `#include <normal_fragment_maps>\n${SNOWFALL}`)
+      .replace("#include <common>", `#include <common>\nvarying vec3 vStreet, vDay;\nuniform vec3 uVault, uLow, uHigh, uLamps;\n${PULSE_GLSL}\n${SNOW_GLSL}\n${TRAIN_GLSL}\n${ALLEY_GLSL}`)
+      .replace("#include <clipping_planes_fragment>", `#include <clipping_planes_fragment>${alley ? "" : GATES}`)
+      .replace("#include <normal_fragment_maps>", `#include <normal_fragment_maps>\n${SNOWFALL(alley)}`)
       .replace("#include <color_fragment>", "")
       .replace("#include <opaque_fragment>", `${SANITIZE}#include <opaque_fragment>`)
       .replace(
         "#include <lights_fragment_maps>",
         /* glsl */ `
-        vec3 baked = vColor.rgb * vColor.rgb * ${(BAKED_RANGE * BAKED_GAIN).toFixed(2)} * dawn( vStreet.z );
+        vec3 baked = vColor.rgb * vColor.rgb * ${(BAKED_RANGE * BAKED_GAIN).toFixed(2)} * rise( vStreet.z );
         // Relief : la lumière vient surtout du milieu de la rue, à hauteur d'enseigne.
         float axis = 5.0 * sin( -vStreet.z / 24.0 );
         vec3 toStreet = normalize( vec3( axis, 3.2, vStreet.z ) - vStreet + vec3( 0.0, 0.0, 1.5 ) );
         // Dans les boutiques, elle tombe du plafond ; on y tasse les hautes lumières, sinon les murs clairs saturent.
-        float indoor = step( 4.05, abs( vStreet.x - axis ) ) * step( vStreet.y, 2.74 );
+        float indoor = ${alley ? `mix( 0.9, 0.45, step( ${ALLEY.court.toFixed(1)}, alley( vStreet ).y ) )` : "step( 4.05, abs( vStreet.x - axis ) ) * step( vStreet.y, 2.74 )"};
         toStreet = normalize( mix( toStreet, vec3( 0.0, 1.0, 0.0 ), 0.7 * indoor ) );
         baked *= mix( 1.0, 0.88 / ( 1.0 + 1.25 * dot( baked, vec3( 0.3333 ) ) ), indoor );
         vec3 L = normalize( ( viewMatrix * vec4( toStreet, 0.0 ) ).xyz );
         float relief = clamp( 1.0 + mix( 1.5, 0.5, indoor ) * ( dot( normal, L ) - dot( nonPerturbedNormal, L ) ), 0.25, 1.9 );
+        // Dehors, l'heure du visiteur : la lumière des lampes s'efface, le ciel et le soleil prennent le relais.
+        baked *= mix( uLamps, vec3( 1.0 ), indoor );
+        vec3 sun = lift( vDay * vDay );
+        baked += ( sun.r * uVault + sun.g * uLow + sun.b * uHigh ) * ( 1.0 - 0.45 * indoor );
         // Un feu d'artifice éclaire d'en haut ce qui est dehors.
         baked += uFlash * ( 1.0 - indoor ) * ( 0.35 + 0.65 * max( inverseTransformDirection( normal, viewMatrix ).y, 0.0 ) );
+        baked += ( 1.0 - indoor ) * trainLight( vStreet, inverseTransformDirection( normal, viewMatrix ) );
         irradiance += baked * relief * PI;
         float lit = clamp( dot( baked, vec3( 0.4 ) ) * 3.0 + 0.12, 0.0, 1.0 );
         #if defined( USE_ENVMAP ) && defined( ENVMAP_TYPE_PMREM )
@@ -74,7 +97,7 @@ function bakedLighting(m: THREE.MeshStandardMaterial, move = "") {
         `,
       );
   };
-  m.customProgramCacheKey = () => `baked${move}`;
+  m.customProgramCacheKey = () => `baked${alley}${move}`;
 }
 
 /** Rideau d'entrée : tenu par sa tringle à 2,15 m, il flotte par le bas. */
@@ -82,19 +105,23 @@ const NOREN = "float low = clamp( ( 2.15 - street.y ) / 0.65, 0.0, 1.0 ); street
 /** Lanterne : elle pend à son fil. Dans l'atlas, v donne la hauteur sur le papier. */
 const LANTERN = "float low = fract( uv.y * 4.0 ); float a = breeze( aSeat.y * 40.0 ) * ( 0.012 + 0.035 * low ); street.xz += a * vec2( 1.0, 0.45 );";
 
+/** Au loin, les immeubles ne sont la nuit que des fenêtres ; de jour, leur béton prend la lumière du ciel. */
+const TOWER = "outgoingLight += uVault * vec3( 0.2, 0.21, 0.23 ) * ( 0.75 + 0.5 * smoothstep( 0.02, 0.2, diffuseColor.g ) );\n";
 /** Surface lumineuse : couleur pure, qui s'allume avec la rue et fatigue parfois. */
-function lamp(m: THREE.MeshBasicMaterial | THREE.MeshStandardMaterial, move = "") {
+function lamp(m: THREE.MeshBasicMaterial | THREE.MeshStandardMaterial, move = "", alley = false) {
+  const kind = m.name === "window" || m.name === "tower" ? "y" : m.name === "lamp" ? "z" : "x";
   m.onBeforeCompile = (s) => {
     feed(s);
     s.vertexShader = s.vertexShader
-      .replace("#include <common>", `#include <common>\nattribute vec2 aSeat;\nvarying float vPower;\n${PULSE_GLSL}\n${BREEZE}`)
-      .replace("#include <project_vertex>", `${swayProject(move)}\nvPower = power( aSeat );`);
+      .replace("#include <common>", `#include <common>\nattribute vec2 aSeat;\nvarying float vPower;\nvarying vec3 vStreet;\nuniform vec3 uGlow;\n${PULSE_GLSL}\n${BREEZE}`)
+      .replace("#include <project_vertex>", `${swayProject(move)}\nvPower = power( aSeat ) * greet( aSeat.x ) * uGlow.${kind};\nvStreet = street.xyz;`);
     s.fragmentShader = s.fragmentShader
-      .replace("#include <common>", "#include <common>\nvarying float vPower;")
+      .replace("#include <common>", `#include <common>\nvarying float vPower;\nvarying vec3 vStreet;\nuniform vec3 uVault;\n${ALLEY_GLSL}`)
+      .replace("#include <clipping_planes_fragment>", `#include <clipping_planes_fragment>${alley ? "" : GATES}`)
       .replace("#include <emissivemap_fragment>", "#include <emissivemap_fragment>\ntotalEmissiveRadiance *= vPower;")
-      .replace("#include <opaque_fragment>", `${"emissive" in m ? "" : "outgoingLight *= vPower;\n"}${SANITIZE}#include <opaque_fragment>`);
+      .replace("#include <opaque_fragment>", `${"emissive" in m ? "" : `outgoingLight *= vPower;\n${m.name === "tower" ? TOWER : ""}`}${SANITIZE}#include <opaque_fragment>`);
   };
-  m.customProgramCacheKey = () => `lamp${move}`;
+  m.customProgramCacheKey = () => `lamp${alley}${kind}${m.name === "tower"}${move}`;
   return m;
 }
 
@@ -107,6 +134,48 @@ function sanitized(m: THREE.MeshStandardMaterial) {
   };
   m.customProgramCacheKey = () => "sanitized";
   return m;
+}
+
+/** Matériau d'une surface lumineuse, d'après son nom dans le GLB. */
+function glowing(name: string, map: THREE.Texture | null, alley = false) {
+  if (name === "window")
+    return lamp(new THREE.MeshStandardMaterial({
+      name, color: 0x050608, roughness: 0.06, emissive: 0xffffff, emissiveMap: map, emissiveIntensity: GLOW.window, envMapIntensity: 1.1,
+    }), "", alley);
+  const c = GLOW_COLOR[name] ?? [1, 1, 1];
+  return lamp(new THREE.MeshBasicMaterial({ name, map, color: new THREE.Color(...c).multiplyScalar(GLOW[name]) }), name === "lantern" ? LANTERN : "", alley);
+}
+
+/**
+ * Habille la ruelle, livrée sans texture, avec les matériaux d'un autre fichier déjà préparé.
+ * Ce qui n'y trouve pas son matériau reste caché ; renvoie vrai quand tout est habillé.
+ */
+export function dressAlley(root: THREE.Object3D, from: THREE.Object3D) {
+  const wardrobe = new Map<string, THREE.MeshStandardMaterial>();
+  from.traverse((o) => {
+    const m = (o as THREE.Mesh).material as THREE.MeshStandardMaterial | undefined;
+    if (m && !wardrobe.has(m.name)) wardrobe.set(m.name, m);
+  });
+  root.traverse((o) => {
+    const mesh = o as THREE.Mesh;
+    if (!mesh.isMesh || mesh.userData.dressed) return;
+    const { name } = mesh.material as THREE.Material;
+    const src = wardrobe.get(name);
+    mesh.visible = !!src;
+    if (!src) return;
+    mesh.userData.dressed = true;
+    if (name in GLOW) {
+      seatLamps(mesh);
+      mesh.material = glowing(name, src.map ?? src.emissiveMap ?? null, true);
+    } else if (name === "chrome") mesh.material = src;
+    else {
+      const m = (mesh.material = src.clone());
+      m.vertexColors = true;
+      bakedLighting(m, name === "noren" ? NOREN : "", true);
+    }
+    mesh.matrixAutoUpdate = false;
+    mesh.layers.set(DETAIL_LAYER);
+  });
 }
 
 export function prepareStreet(root: THREE.Object3D, anisotropy: number) {
@@ -122,15 +191,9 @@ export function prepareStreet(root: THREE.Object3D, anisotropy: number) {
     if (src.normalMap) src.normalMap.anisotropy = anisotropy;
     if (name === "ground") {
       mesh.visible = false;
-    } else if (name === "window") {
-      seatLamps(mesh);
-      mesh.material = lamp(new THREE.MeshStandardMaterial({
-        name, color: 0x050608, roughness: 0.06, emissive: 0xffffff, emissiveMap: src.map, emissiveIntensity: GLOW.window, envMapIntensity: 1.1,
-      }));
     } else if (name in GLOW) {
-      const c = GLOW_COLOR[name] ?? [1, 1, 1];
       seatLamps(mesh);
-      mesh.material = lamp(new THREE.MeshBasicMaterial({ name, map: src.map, color: new THREE.Color(...c).multiplyScalar(GLOW[name]) }), name === "lantern" ? LANTERN : "");
+      mesh.material = glowing(name, src.map);
     } else if (name === "chrome") {
       src.roughness = 0.04;
       sanitized(src);
