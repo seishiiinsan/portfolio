@@ -60,12 +60,13 @@ const WEAR: Record<string, Wear> = {
   brick: { grime: 0.6 }, tile_white: { grime: 0.75 }, tile_brown: { grime: 0.5 }, tile_grey: { grime: 0.6 }, mosaic: { grime: 0.6 },
   shutter: { grime: 0.9, rust: 0.7 }, metal_dark: { grime: 0.6, rust: 0.45 }, alu: { grime: 0.5 }, pipe: { grime: 1, rust: 0.25 }, white: { grime: 0.8, rust: 0.3 },
   awning: { grime: 0.9, rust: 0.35 }, kawara: { grime: 0.8 }, wood: { grime: 0.6 }, misc: { grime: 0.7, rust: 0.4 }, kit: { grime: 0.3 },
+  arch: { grime: 0.45, rust: 0.4 }, terrazzo: { grime: 0.5 }, pavement: { grime: 0.5 },
 };
-const WEATHERING = ({ grime, rust = 0 }: Wear) => /* glsl */ `
+const WEATHERING = ({ grime, rust = 0 }: Wear, alley: boolean) => /* glsl */ `
 float worn = 0.0;
 {
   float away = distance( vStreet, cameraPosition );
-  float out_ = 1.0 - step( 4.12, abs( vStreet.x - 5.0 * sin( -vStreet.z / 24.0 ) ) ) * step( vStreet.y, 2.74 );
+  float out_ = ${alley ? "0.8" : "1.0 - step( 4.12, abs( vStreet.x - 5.0 * sin( -vStreet.z / 24.0 ) ) ) * step( vStreet.y, 2.74 )"};
   vec3 face = normalize( cross( dFdx( vStreet ), dFdy( vStreet ) ) );
   float wall = 1.0 - smoothstep( 0.35, 0.7, abs( face.y ) );
   // Abscisse le long du mur, quelle que soit son orientation.
@@ -103,7 +104,7 @@ function bakedLighting(m: THREE.MeshStandardMaterial, move = "", alley = false) 
       .replace("#include <common>", `#include <common>\nvarying vec3 vStreet, vDay;\nuniform vec3 uVault, uLow, uHigh, uLamps;\n${PULSE_GLSL}\n${SNOW_GLSL}\n${TRAIN_GLSL}\n${ALLEY_GLSL}`)
       .replace("#include <clipping_planes_fragment>", `#include <clipping_planes_fragment>${alley ? "" : GATES}`)
       .replace("#include <normal_fragment_maps>", `#include <normal_fragment_maps>\n${SNOWFALL(alley)}`)
-      .replace("#include <color_fragment>", wear ? WEATHERING(wear) : "")
+      .replace("#include <color_fragment>", wear ? WEATHERING(wear, alley) : "")
       .replace("#include <roughnessmap_fragment>", `#include <roughnessmap_fragment>${wear ? "\nroughnessFactor = mix( roughnessFactor, 0.94, worn );" : ""}`)
       .replace("#include <metalnessmap_fragment>", `#include <metalnessmap_fragment>${wear ? "\nmetalnessFactor *= 1.0 - worn;" : ""}`)
       .replace("#include <opaque_fragment>", `${SANITIZE}#include <opaque_fragment>`)

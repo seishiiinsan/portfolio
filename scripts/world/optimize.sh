@@ -3,6 +3,8 @@
 set -e
 T="${GLTF_TRANSFORM:-npx --yes @gltf-transform/cli@4}"
 O="$1/out"
+# Dossier node_modules où se trouvent @gltf-transform/core, extensions, functions et meshoptimizer
+MODULES="${GLTF_MODULES:-node_modules}"
 
 # simplifie un fichier : source, cible, part gardée, écart toléré
 thin() {
@@ -15,8 +17,10 @@ pack() {
   $T webp "$O/$1.glb" "$O/$1-a.glb" --quality 80
   [ "$1" != shops ] || thin "$O/$1-a.glb" "$O/$1-a.glb" 0.5 0.0002
   $T meshopt "$O/$1-a.glb" "$2/$1.glb" --level "$3" --quantize-position "$4" --quantize-normal 8
-  # Version mobile : textures réduites.
-  $T resize "$O/$1.glb" "$O/$1-b.glb" --width "$5" --height "$5"
+  # Version mobile : textures réduites, pièces menues allégées.
+  cp "$O/$1.glb" "$O/$1-b.glb"
+  [ "$1" != street ] || node "$(dirname "$0")/lighten.mjs" "$O/$1.glb" "$O/$1-b.glb" "$MODULES"
+  $T resize "$O/$1-b.glb" "$O/$1-b.glb" --width "$5" --height "$5"
   $T webp "$O/$1-b.glb" "$O/$1-b.glb" --quality 74
   [ "$1" != shops ] || thin "$O/$1-b.glb" "$O/$1-b.glb" 0.18 0.0014
   $T meshopt "$O/$1-b.glb" "$2/$1-lite.glb" --level "$3" --quantize-position "$4" --quantize-normal 8
