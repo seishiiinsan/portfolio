@@ -59,10 +59,10 @@ function bakedLighting(m: THREE.MeshStandardMaterial, move = "", alley = false) 
   m.onBeforeCompile = (s) => {
     feed(s);
     s.vertexShader = s.vertexShader
-      .replace("#include <common>", `#include <common>\nvarying vec3 vStreet;\n${move && `uniform float uTime;\n${BREEZE}`}`)
-      .replace("#include <project_vertex>", `${swayProject(move)}\nvStreet = street.xyz;`);
+      .replace("#include <common>", `#include <common>\nvarying vec3 vStreet;\n${move && `uniform float uTime;\n${BREEZE}`}\nattribute vec4 color_1;\nvarying vec3 vDay;`)
+      .replace("#include <project_vertex>", `${swayProject(move)}\nvStreet = street.xyz;\nvDay = color_1.rgb;`);
     s.fragmentShader = s.fragmentShader
-      .replace("#include <common>", `#include <common>\nvarying vec3 vStreet;\n${PULSE_GLSL}\n${SNOW_GLSL}\n${TRAIN_GLSL}\n${ALLEY_GLSL}`)
+      .replace("#include <common>", `#include <common>\nvarying vec3 vStreet, vDay;\nuniform vec3 uVault, uLow, uHigh, uLamps;\n${PULSE_GLSL}\n${SNOW_GLSL}\n${TRAIN_GLSL}\n${ALLEY_GLSL}`)
       .replace("#include <clipping_planes_fragment>", `#include <clipping_planes_fragment>${alley ? "" : GATES}`)
       .replace("#include <normal_fragment_maps>", `#include <normal_fragment_maps>\n${SNOWFALL(alley)}`)
       .replace("#include <color_fragment>", "")
@@ -70,7 +70,7 @@ function bakedLighting(m: THREE.MeshStandardMaterial, move = "", alley = false) 
       .replace(
         "#include <lights_fragment_maps>",
         /* glsl */ `
-        vec3 baked = vColor.rgb * vColor.rgb * ${(BAKED_RANGE * BAKED_GAIN).toFixed(2)} * dawn( vStreet.z );
+        vec3 baked = vColor.rgb * vColor.rgb * ${(BAKED_RANGE * BAKED_GAIN).toFixed(2)} * rise( vStreet.z );
         // Relief : la lumière vient surtout du milieu de la rue, à hauteur d'enseigne.
         float axis = 5.0 * sin( -vStreet.z / 24.0 );
         vec3 toStreet = normalize( vec3( axis, 3.2, vStreet.z ) - vStreet + vec3( 0.0, 0.0, 1.5 ) );
@@ -80,6 +80,10 @@ function bakedLighting(m: THREE.MeshStandardMaterial, move = "", alley = false) 
         baked *= mix( 1.0, 0.88 / ( 1.0 + 1.25 * dot( baked, vec3( 0.3333 ) ) ), indoor );
         vec3 L = normalize( ( viewMatrix * vec4( toStreet, 0.0 ) ).xyz );
         float relief = clamp( 1.0 + mix( 1.5, 0.5, indoor ) * ( dot( normal, L ) - dot( nonPerturbedNormal, L ) ), 0.25, 1.9 );
+        // Dehors, l'heure du visiteur : la lumière des lampes s'efface, le ciel et le soleil prennent le relais.
+        baked *= mix( uLamps, vec3( 1.0 ), indoor );
+        vec3 sun = lift( vDay * vDay );
+        baked += ( sun.r * uVault + sun.g * uLow + sun.b * uHigh ) * ( 1.0 - 0.45 * indoor );
         // Un feu d'artifice éclaire d'en haut ce qui est dehors.
         baked += uFlash * ( 1.0 - indoor ) * ( 0.35 + 0.65 * max( inverseTransformDirection( normal, viewMatrix ).y, 0.0 ) );
         baked += ( 1.0 - indoor ) * trainLight( vStreet, inverseTransformDirection( normal, viewMatrix ) );
@@ -101,20 +105,23 @@ const NOREN = "float low = clamp( ( 2.15 - street.y ) / 0.65, 0.0, 1.0 ); street
 /** Lanterne : elle pend à son fil. Dans l'atlas, v donne la hauteur sur le papier. */
 const LANTERN = "float low = fract( uv.y * 4.0 ); float a = breeze( aSeat.y * 40.0 ) * ( 0.012 + 0.035 * low ); street.xz += a * vec2( 1.0, 0.45 );";
 
+/** Au loin, les immeubles ne sont la nuit que des fenêtres ; de jour, leur béton prend la lumière du ciel. */
+const TOWER = "outgoingLight += uVault * vec3( 0.2, 0.21, 0.23 ) * ( 0.75 + 0.5 * smoothstep( 0.02, 0.2, diffuseColor.g ) );\n";
 /** Surface lumineuse : couleur pure, qui s'allume avec la rue et fatigue parfois. */
 function lamp(m: THREE.MeshBasicMaterial | THREE.MeshStandardMaterial, move = "", alley = false) {
+  const kind = m.name === "window" || m.name === "tower" ? "y" : m.name === "lamp" ? "z" : "x";
   m.onBeforeCompile = (s) => {
     feed(s);
     s.vertexShader = s.vertexShader
-      .replace("#include <common>", `#include <common>\nattribute vec2 aSeat;\nvarying float vPower;\nvarying vec3 vStreet;\n${PULSE_GLSL}\n${BREEZE}`)
-      .replace("#include <project_vertex>", `${swayProject(move)}\nvPower = power( aSeat ) * greet( aSeat.x );\nvStreet = street.xyz;`);
+      .replace("#include <common>", `#include <common>\nattribute vec2 aSeat;\nvarying float vPower;\nvarying vec3 vStreet;\nuniform vec3 uGlow;\n${PULSE_GLSL}\n${BREEZE}`)
+      .replace("#include <project_vertex>", `${swayProject(move)}\nvPower = power( aSeat ) * greet( aSeat.x ) * uGlow.${kind};\nvStreet = street.xyz;`);
     s.fragmentShader = s.fragmentShader
-      .replace("#include <common>", `#include <common>\nvarying float vPower;\nvarying vec3 vStreet;\n${ALLEY_GLSL}`)
+      .replace("#include <common>", `#include <common>\nvarying float vPower;\nvarying vec3 vStreet;\nuniform vec3 uVault;\n${ALLEY_GLSL}`)
       .replace("#include <clipping_planes_fragment>", `#include <clipping_planes_fragment>${alley ? "" : GATES}`)
       .replace("#include <emissivemap_fragment>", "#include <emissivemap_fragment>\ntotalEmissiveRadiance *= vPower;")
-      .replace("#include <opaque_fragment>", `${"emissive" in m ? "" : "outgoingLight *= vPower;\n"}${SANITIZE}#include <opaque_fragment>`);
+      .replace("#include <opaque_fragment>", `${"emissive" in m ? "" : `outgoingLight *= vPower;\n${m.name === "tower" ? TOWER : ""}`}${SANITIZE}#include <opaque_fragment>`);
   };
-  m.customProgramCacheKey = () => `lamp${alley}${move}`;
+  m.customProgramCacheKey = () => `lamp${alley}${kind}${m.name === "tower"}${move}`;
   return m;
 }
 

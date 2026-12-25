@@ -9,6 +9,7 @@ $PY fetch.py /tmp/rue        # modèles, matières et ciel (Poly Haven, CC0), po
 $PY textures.py /tmp/rue     # enseignes, fenêtres, distributeurs, livres, lettrages, marquages au sol
 $PY atlas.py /tmp/rue        # textures des objets de vitrine réunies en un atlas
 $PY build.py /tmp/rue        # modélisation et calcul de lumière, 15 min environ sur 4 cœurs
+$PY daylight.py /tmp/rue     # la même rue en plein jour : ciel, soleil rasant et soleil haut, 5 min
 $PY export.py /tmp/rue ../../public/world
 $PY alley.py /tmp/rue ../../public/world  # la ruelle, après build.py (--preview pour des aperçus)
 $PY life.py /tmp/rue ../../public/world   # le chat (ajouter --look pour un aperçu)

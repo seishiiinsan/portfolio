@@ -1,4 +1,5 @@
 import { inAlley } from "./alley";
+import { now, type Weather } from "./hour";
 import { onCue, type Noise } from "./surprise";
 import { curveX, panes } from "./street";
 import { CAR, CARS, nearestCar, train, tremor } from "./train";
@@ -208,9 +209,9 @@ export type Ambience = { stop: () => void };
 const breathe = () => new Promise((r) => setTimeout(r, 30));
 
 /** Monte toute l'ambiance dans un contexte, réel ou de rendu. */
-export async function compose(ctx: BaseAudioContext, season?: SeasonId, light = false) {
-  const snow = season === "noel";
-  const dry = season !== undefined && season !== "halloween";
+export async function compose(ctx: BaseAudioContext, season?: SeasonId, light = false, weather: Weather = "pluie") {
+  const snow = weather === "neige";
+  const dry = weather !== "pluie";
   const out = ctx.createGain();
   const limit = ctx.createDynamicsCompressor();
   limit.threshold.value = -12;
@@ -277,7 +278,7 @@ export async function compose(ctx: BaseAudioContext, season?: SeasonId, light = 
   const made = {} as Record<Tune, AudioBuffer>;
   for (const tune of Object.keys(TUNES) as Tune[]) {
     await breathe();
-    made[tune] = buffer(ctx, [level(snow && tune !== "izakaya" ? (noel ??= carol()) : TUNES[tune](), 0.16)]);
+    made[tune] = buffer(ctx, [level(season === "noel" && tune !== "izakaya" ? (noel ??= carol()) : TUNES[tune](), 0.16)]);
   }
   const sources: Source[] = PLAYING.map(([i, tune], k) => {
     const p = panes[i];
@@ -603,7 +604,7 @@ export async function compose(ctx: BaseAudioContext, season?: SeasonId, light = 
 
 /** Démarre l'ambiance dans un contexte créé pendant le clic : les navigateurs l'exigent. */
 export async function startAmbience(ctx: AudioContext): Promise<Ambience> {
-  const { out, update, boom, chirp } = await compose(ctx, getSeason(), matchMedia("(pointer: coarse)").matches);
+  const { out, update, boom, chirp } = await compose(ctx, getSeason(), matchMedia("(pointer: coarse)").matches, now().weather);
   const offCue = onCue(({ noise, at }) => {
     if (ctx.state !== "running") return;
     if (!at) return chirp(noise, ctx.currentTime + 0.01);

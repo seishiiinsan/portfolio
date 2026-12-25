@@ -425,6 +425,9 @@ for k, o in objs.items():
     light[k] = np.stack([np.bincount(i_, c[:, j]) / np.bincount(i_) for j in range(3)], 1)[i_].astype(np.float32)
     log("cuit", k, light[k].mean(0).round(3))
 
+import daylight  # noqa: E402
+
+day = daylight.bake(sc, {k: o for k, o in objs.items() if k not in UNLIT - {"window"} and k != "chrome"}, data, args.samples // 3)
 exsrc = (HERE / "export.py").read_text()
 exec(exsrc[exsrc.index("def view(") : exsrc.index("def tex(")] + exsrc[exsrc.index("def unbury") : exsrc.index("def write_glb")])
 blob = bytearray()
@@ -434,7 +437,7 @@ for k, (p, n, u) in sorted(data.items()):
     C = light.get(k)
     if C is not None:
         C = even(p, n, C, 0.32) if k == "soil" else unbury(p, C)
-    add_mesh(k, p, n, u, C)
+    add_mesh(k, p, n, u, C, day.get(k))
 while len(blob) % 4:
     blob.append(0)
 g = dict(

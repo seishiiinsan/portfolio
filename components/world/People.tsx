@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef } from "react";
 import * as THREE from "three";
 import { clone } from "three/examples/jsm/utils/SkeletonUtils.js";
 import { stroll, stroller, type Stroller } from "@/lib/crowd";
+import { now } from "@/lib/hour";
 import { cue, say } from "@/lib/surprise";
 import { getVisit } from "@/lib/visit";
 import { curveSlope, curveX } from "@/lib/street";
@@ -139,7 +140,8 @@ type Manners = {
 const BONES = ["spine_02", "neck_01", "head", "upperarm_r", "lowerarm_r", "hand_r"] as const;
 /** Mains prises par un parapluie : on salue de la tête. */
 const BUSY = new Set(["tailleur", "costume"]);
-const HELLO = ["Bonsoir !", "Konbanwa !", "Belle soirée à vous", "Bonne promenade !"];
+const EVENING = ["Bonsoir !", "Konbanwa !", "Belle soirée à vous", "Bonne promenade !"];
+const DAY = ["Bonjour !", "Konnichiwa !", "Belle journée à vous", "Bonne promenade !"];
 const LASTS = { salut: 1.7, main: 2.3 };
 
 const v1 = new THREE.Vector3();
@@ -304,7 +306,7 @@ export default function People({ lite, dry }: { lite: boolean; dry: boolean }) {
             position={[0, 0.88, 0]}
             {...touchable(() => {
               hail(w);
-              say(HELLO[i % HELLO.length]);
+              say((now().day > 0.5 ? DAY : EVENING)[i % 4]);
             }, 9)}
           >
             <cylinderGeometry args={[0.34, 0.34, 1.75, 8]} />

@@ -3,6 +3,7 @@ import dynamic from "next/dynamic";
 import { Component, useCallback, useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
 import { getMode, getServerMode, setMode, subscribeMode } from "@/lib/mode";
 import type { Fonts } from "./world/panels";
+import { loadSky } from "@/lib/hour";
 import { resetProgress } from "@/lib/progress";
 import Loader from "./Loader";
 import ScrollDriver from "./ScrollDriver";
@@ -48,7 +49,7 @@ export default function WorldLayer() {
     const fonts = { display: css.getPropertyValue("--display"), text: css.getPropertyValue("--text") };
     // Les panneaux sont dessinés en canvas : leurs polices doivent être prêtes avant.
     const faces = [`400 40px ${fonts.display}`, `500 40px ${fonts.text}`, `700 40px ${fonts.text}`].map((f) => document.fonts.load(f, "Àé"));
-    Promise.allSettled(faces).then(() => live && setSetup({ lite, fonts }));
+    Promise.allSettled([...faces, loadSky()]).then(() => live && setSetup({ lite, fonts }));
     return () => {
       live = false;
     };

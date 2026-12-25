@@ -5,6 +5,7 @@ import { Bloom, DepthOfField, EffectComposer, Noise, SMAA, ToneMapping, Vignette
 import { BlendFunction, ToneMappingMode, type DepthOfFieldEffect } from "postprocessing";
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentType, type RefObject } from "react";
 import * as THREE from "three";
+import { now } from "@/lib/hour";
 import { report } from "@/lib/progress";
 import { computeStops, curveSlope, curveX, panels, smooth } from "@/lib/street";
 import { getSeason, type SeasonId } from "@/lib/season";
@@ -14,6 +15,7 @@ import Alley, { alleyPose } from "./Alley";
 import Arcade, { arcadePose } from "./Arcade";
 import Glass from "./Glass";
 import Ground from "./Ground";
+import Hour from "./Hour";
 import Life, { catPose } from "./Life";
 import Boards, { boardPose } from "./Boards";
 import { useGlb, warm } from "./load";
@@ -24,89 +26,21 @@ import { touchable } from "./touch";
 import Train from "./Train";
 import Vending from "./Vending";
 
-type Weather = "neige" | "sec" | "pluie";
-/** Décor de chaque fête, chargé seulement pendant celle-ci (dates dans lib/season.ts). `sky` : clarté du ciel. */
-const DECOR: Record<SeasonId, { Decor: ComponentType<{ lite: boolean }>; weather: Weather; sky: number }> = {
-  "nouvel-an": { Decor: lazy(() => import("./NewYear")), weather: "sec", sky: 0.16 },
-  noel: { Decor: lazy(() => import("./Christmas")), weather: "neige", sky: 1 },
-  "saint-valentin": { Decor: lazy(() => import("./Valentine")), weather: "sec", sky: 0.8 },
-  paques: { Decor: lazy(() => import("./Easter")), weather: "sec", sky: 1.1 },
-  cerisiers: { Decor: lazy(() => import("./Blossom")), weather: "sec", sky: 1 },
-  halloween: { Decor: lazy(() => import("./Halloween")), weather: "pluie", sky: 0.3 },
+/** Décor de chaque fête, chargé seulement pendant celle-ci (dates et temps dans lib/season.ts). */
+const DECOR: Record<SeasonId, ComponentType<{ lite: boolean }>> = {
+  "nouvel-an": lazy(() => import("./NewYear")),
+  noel: lazy(() => import("./Christmas")),
+  "saint-valentin": lazy(() => import("./Valentine")),
+  paques: lazy(() => import("./Easter")),
+  cerisiers: lazy(() => import("./Blossom")),
+  halloween: lazy(() => import("./Halloween")),
 };
+const Snow = lazy(() => import("./Snow"));
 
+/** Brume de l'heure bleue ; Hour.tsx l'accorde ensuite à l'heure du visiteur. */
 const FOG = "#4a4266";
 /** Au-dessus de 1, le panneau rayonne légèrement (bloom) tout en restant lisible. */
 const PANEL_GLOW = 1.12;
-
-/** Décode une image encodée en racine carrée vers des valeurs linéaires HDR. */
-function decode(img: HTMLImageElement, range: number) {
-  const c = document.createElement("canvas");
-  c.width = img.width;
-  c.height = img.height;
-  const g = c.getContext("2d", { willReadFrequently: true })!;
-  g.drawImage(img, 0, 0);
-  const px = g.getImageData(0, 0, c.width, c.height).data;
-  const out = new Float32Array(px.length);
-  const row = c.width * 4;
-  for (let y = 0; y < c.height; y++)
-    for (let i = 0; i < row; i++) {
-      const v = px[y * row + i] / 255;
-      out[(c.height - 1 - y) * row + i] = i % 4 === 3 ? 1 : v * v * range;
-    }
-  const t = new THREE.DataTexture(out, c.width, c.height, THREE.RGBAFormat, THREE.FloatType);
-  t.mapping = THREE.EquirectangularReflectionMapping;
-  t.minFilter = t.magFilter = THREE.LinearFilter;
-  t.needsUpdate = true;
-  return t;
-}
-
-function Surroundings() {
-  const { gl, scene } = useThree();
-  const env = useLoader(THREE.ImageLoader, "/world/env.webp");
-  const sky = useLoader(THREE.TextureLoader, "/world/sky.webp");
-
-  useLayoutEffect(() => {
-    const src = decode(env, 16);
-    const pm = new THREE.PMREMGenerator(gl);
-    const rt = pm.fromEquirectangular(src);
-    scene.environment = rt.texture;
-    src.dispose();
-    pm.dispose();
-    return () => {
-      scene.environment = null;
-      rt.dispose();
-    };
-  }, [env, gl, scene]);
-
-  const material = useMemo(() => {
-    sky.colorSpace = THREE.NoColorSpace;
-    sky.wrapS = THREE.RepeatWrapping;
-    sky.generateMipmaps = false;
-    sky.minFilter = THREE.LinearFilter;
-    return new THREE.ShaderMaterial({
-      side: THREE.BackSide,
-      depthWrite: false,
-      uniforms: { tSky: { value: sky }, uSky: pulse.sky, uFlash: pulse.flash, haze: { value: new THREE.Color(FOG) } },
-      vertexShader: `varying vec3 d; void main(){ d = position; vec4 p = projectionMatrix * mat4( mat3( viewMatrix ) ) * vec4( position, 1.0 ); gl_Position = p.xyww; }`,
-      fragmentShader: `varying vec3 d; uniform sampler2D tSky; uniform vec3 haze, uFlash; uniform float uSky;
-        void main(){ vec3 n = normalize( d ); float h = max( n.y, 0.0 );
-        vec2 uv = vec2( atan( -n.z, n.x ) / 6.2831853 + 0.5, asin( h ) / 1.5707963 );
-        vec3 c = texture2D( tSky, uv ).rgb; c = c * c * 4.0; c *= 0.95 / ( 1.0 + 1.1 * dot( c, vec3( 0.3, 0.5, 0.2 ) ) );
-        c = mix( haze * 1.2, c, smoothstep( 0.0, 0.16, h ) ) * uSky + uFlash * 0.12;
-        gl_FragColor = vec4( c, 1.0 );
-        #include <tonemapping_fragment>
-        #include <colorspace_fragment>
-        }`,
-    });
-  }, [sky]);
-
-  return (
-    <mesh material={material} renderOrder={-1} frustumCulled={false}>
-      <sphereGeometry args={[10, 48, 24]} />
-    </mesh>
-  );
-}
 
 /** Les panneaux d'un projet font entrer dans sa boutique ; celui du contact ouvre un courriel. */
 function opener(key: string) {
@@ -428,10 +362,7 @@ export default function World({ lite, fonts, onReady }: { lite: boolean; fonts: 
   const [effects, setEffects] = useState(!lite);
   const [{ Decor, weather }] = useState(() => {
     const id = getSeason();
-    const season = id ? DECOR[id] : { Decor: null, weather: "pluie" as Weather, sky: 1 };
-    pulse.sky.value = season.sky;
-    pulse.snow.value = season.weather === "neige" ? 1 : 0;
-    return season;
+    return { Decor: id ? DECOR[id] : null, weather: now().weather };
   });
   const rain = weather === "pluie";
   const [lens, setLens] = useState(!lite);
@@ -461,7 +392,7 @@ export default function World({ lite, fonts, onReady }: { lite: boolean; fonts: 
       <CameraRig focus={focus} />
       <Suspense fallback={null}>
         <Pulse />
-        <Surroundings />
+        <Hour />
         <Panels fonts={fonts} scale={lite ? 0.75 : 1} />
         <Street url={lite ? "/world/street-lite.glb" : "/world/street.glb"} shops={lite ? "/world/shops-lite.glb" : "/world/shops.glb"} reflection={lite ? 0.35 : 0.5} rain={world.reduced || !rain ? 0 : 1} />
         <Life lite={lite} rain={rain} dry={weather === "sec"} />
@@ -470,6 +401,7 @@ export default function World({ lite, fonts, onReady }: { lite: boolean; fonts: 
         <Vending />
         <Arcade fonts={fonts} />
         {Decor && <Decor lite={lite} />}
+        {weather === "neige" && getSeason() !== "noel" && <Snow lite={lite} />}
         <Boards fonts={fonts} scale={lite ? 0.75 : 1} />
         <Warmup onDone={start} />
         <Ready onReady={onReady} />

@@ -4,7 +4,7 @@ import { useEffect, useMemo } from "react";
 import * as THREE from "three";
 import { panes, probe } from "@/lib/street";
 import { DETAIL_LAYER } from "./materials";
-import { PULSE_GLSL, pulse } from "./pulse";
+import { hour, PULSE_GLSL, pulse } from "./pulse";
 
 const COLS = 4;
 const ROWS = Math.ceil(panes.length / COLS);
@@ -25,6 +25,7 @@ varying vec3 vWorld, vProbe, vRight;
 varying vec2 vCell, vLocal;
 uniform sampler2D tPanes;
 uniform float fogDensity;
+uniform vec3 uVault, uLamps;
 ${PULSE_GLSL}
 
 float hash( vec2 p ) { return fract( sin( dot( p, vec2( 12.9898, 78.233 ) ) ) * 43758.5453 ); }
@@ -57,7 +58,8 @@ void main() {
   vec2 uv = vec2( lon / PI + 0.5, ( ${rad(probe.lat1)} - lat ) / ${rad(probe.lat1 - probe.lat0)} );
   uv = ( vCell + clamp( uv, 0.004, 0.996 ) ) / vec2( ${COLS}.0, ${ROWS}.0 );
   vec3 c = texture2D( tPanes, vec2( uv.x, 1.0 - uv.y ) ).rgb;
-  c = min( c * c * 16.0, vec3( 5.0 ) ) * dawn( vWorld.z );
+  c = min( c * c * 16.0, vec3( 5.0 ) ) * rise( vWorld.z ) * uLamps;
+  c = c * ( 1.0 + 0.8 * uVault ) + 0.12 * uVault; // de jour, la façade d'en face est en pleine lumière
 
   // Voile de poussière, plus marqué au bas de la vitre.
   float dirt = noise( vWorld.xy * 5.0 + vWorld.z * 5.0 ) * 0.6 + noise( vWorld.xy * 23.0 + vWorld.z * 19.0 ) * 0.4;
@@ -100,7 +102,7 @@ export default function Glass() {
     const m = new THREE.ShaderMaterial({
       vertexShader: vert,
       fragmentShader: `#define PI 3.14159265\n${frag}`,
-      uniforms: { tPanes: { value: map }, fogDensity: { value: 0.0085 }, uTime: pulse.time, uWake: pulse.wake },
+      uniforms: { tPanes: { value: map }, fogDensity: { value: 0.0085 }, uTime: pulse.time, uWake: pulse.wake, ...hour },
       transparent: true,
       depthWrite: false,
       premultipliedAlpha: true,

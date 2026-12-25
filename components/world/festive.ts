@@ -2,7 +2,7 @@ import * as THREE from "three";
 import { ALLEY_GLSL } from "@/lib/alley";
 import { curveX } from "@/lib/street";
 import { DETAIL_LAYER } from "./materials";
-import { PULSE_GLSL, pulse } from "./pulse";
+import { PULSE_GLSL, hour, pulse } from "./pulse";
 
 // Ce que partagent les objets construits dans le navigateur, sans rien à télécharger :
 // décors de fête (voir lib/season.ts), distributeurs et borne d'arcade.
@@ -11,14 +11,14 @@ export const draw = (i: number, k = 0) => {
   const h = Math.sin(i * 91.3 + k * 217.9) * 43758.5453;
   return h - Math.floor(h);
 };
-export const uniforms = () => ({ uTime: pulse.time, uWake: pulse.wake });
+export const uniforms = () => ({ uTime: pulse.time, uWake: pulse.wake, ...hour });
 
 export const OUT = `
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
 }`;
-export const HAZE = "vec3( 0.0685, 0.0545, 0.1329 )";
-export const VEIL = "float veil( float d ) { d *= 0.0085; return 1.0 - exp( -d * d ); }";
+export const HAZE = "uHaze";
+export const VEIL = "uniform vec3 uHaze; float veil( float d ) { d *= 0.0085; return 1.0 - exp( -d * d ); }";
 
 export type Bulb = { p: THREE.Vector3; color: THREE.Color; size: number };
 export const WARM = new THREE.Color(1, 0.6, 0.24);

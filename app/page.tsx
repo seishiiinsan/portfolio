@@ -117,6 +117,7 @@ export default function Home() {
             {profile.links.map((l) => (
               <a key={l.href} href={l.href} target="_blank" rel="noreferrer">{l.label}</a>
             ))}
+            <a className="credit" href="https://open-meteo.com/" target="_blank" rel="noreferrer">Météo : Open-Meteo</a>
           </div>
         </section>
       </main>
