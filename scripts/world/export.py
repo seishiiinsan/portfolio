@@ -227,7 +227,7 @@ h, w = sky.shape[:2]
 a = (np.arange(w) + 0.5) / w * 2 * math.pi - math.pi + layout["skyTurn"]
 cols = ((0.5 - a / (2 * math.pi)) % 1 * w).astype(int) % w
 top = sky[: h // 2, cols] * np.array([0.62, 0.82, 1.25])
-sqrt8(top, 4.0).save(PUB / "sky.webp", quality=88)
+sqrt8(top, 4.0).save(PUB / "sky.webp", quality=95)
 
 # Autres ciels, ramenés à une clarté moyenne commune ; en plein jour, le soleil se place comme dans daylight.py.
 for name, mean, sun in (("jour", 0.55, math.atan2(0.34, -0.62)), ("couvert", 0.6, 0.0), ("nuit", 0.035, 0.0)):
@@ -241,7 +241,7 @@ for name, mean, sun in (("jour", 0.55, math.atan2(0.34, -0.62)), ("couvert", 0.6
     if name == "nuit":  # un bleu profond plutôt que le gris-vert des lampes au sodium
         s = s * np.array([0.6, 0.78, 1.62])
     im = sqrt8(s * mean / s.mean(), 4.0)
-    im.resize((1536, 384), Image.LANCZOS).save(PUB / f"sky-{name}.webp", quality=84)
+    im.resize((1536, 384), Image.LANCZOS).save(PUB / f"sky-{name}.webp", quality=97 if name == "nuit" else 84)  # sombre, il se couvrirait de carrés
 
 for name, out in (("env", "env"), ("env-jour", "env-jour")):
     e = hdr(OUT / f"{name}.hdr")
