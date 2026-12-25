@@ -206,7 +206,7 @@ const breathe = () => new Promise((r) => setTimeout(r, 30));
 /** Monte toute l'ambiance dans un contexte, réel ou de rendu. */
 export async function compose(ctx: BaseAudioContext, season?: SeasonId) {
   const snow = season === "noel";
-  const dry = snow || season === "nouvel-an";
+  const dry = season !== undefined && season !== "halloween";
   const out = ctx.createGain();
   const limit = ctx.createDynamicsCompressor();
   limit.threshold.value = -12;
@@ -352,6 +352,8 @@ export async function compose(ctx: BaseAudioContext, season?: SeasonId) {
     else if (kind === "poisson") {
       note("square", when, 988, 988, 0.07, 0.06);
       note("square", when + 0.07, 1319, 1319, 0.2, 0.06);
+    } else if (kind === "oeuf") {
+      [784, 988, 1175, 1568].forEach((f, i) => note("triangle", when + i * 0.085, f, f, 0.32, 0.22));
     } else if (kind === "perdu") {
       note("square", when, 420, 90, 0.42, 0.08);
       drip(when + 0.1, side, 0.12 * loud);
