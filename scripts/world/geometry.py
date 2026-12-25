@@ -31,6 +31,9 @@ def S(k):
 class Scene:
     """Coins de triangles (position, normale, uv) regroupés par matériau."""
 
+    # Matières dont les arêtes accrochent la lumière.
+    SOFT = {"alu", "metal_dark", "concrete", "arch", "white", "plaster", "walnut", "oak"}
+
     def __init__(self, tiles, div=0.55):
         self.tiles = tiles  # taille en mètres d'une répétition de texture
         self.div = div
@@ -73,11 +76,57 @@ class Scene:
         idx = np.stack([p00, p10, p11, p00, p11, p01], 1).ravel()
         self.add(mat, M, P[idx], np.repeat(n[None], len(idx), 0), UV[idx])
 
-    def box(self, mat, M, lo, hi, skip="", uvs=None, div=None):
-        """Pavé ; `skip` liste les faces à omettre parmi x X y Y z Z, `uvs` fixe l'UV d'une face."""
+    def strip(self, mat, M, a, b, na, nb, div=None, uv=None):
+        """Bande entre les arêtes a et b (chacune : deux points), dont la normale passe de na à nb."""
+        a, b = np.asarray(a, float), np.asarray(b, float)
+        n = max(1, math.ceil(np.linalg.norm(a[1] - a[0]) / (div or self.div)))
+        t = np.linspace(0, 1, n + 1)[:, None]
+        A, B = a[0] * (1 - t) + a[1] * t, b[0] * (1 - t) + b[1] * t
+        P = np.stack([A[:-1], A[1:], B[1:], A[:-1], B[1:], B[:-1]], 1).reshape(-1, 3)
+        N = np.tile(np.array([na, na, nb, na, nb, nb], float), (n, 1))
+        if np.cross(P[1] - P[0], P[2] - P[0]) @ (np.asarray(na, float) + nb) < 0:
+            o = np.arange(len(P)).reshape(-1, 3)[:, [0, 2, 1]].ravel()
+            P, N = P[o], N[o]
+        i, j = {0: (1, 2), 1: (0, 2), 2: (0, 1)}[int(np.argmax(np.abs(na)))]
+        U = np.repeat([uv], len(P), 0) if uv else np.stack([P[:, i], P[:, j]], 1) / self.tiles.get(mat, 1.0)
+        self.add(mat, M, P, N, U)
+
+    def soft_box(self, mat, M, lo, hi, skip, uvs, div, bevel, edge):
+        """Pavé aux arêtes adoucies, entre les faces présentes seulement."""
+        lo, hi = np.asarray(lo, float), np.asarray(hi, float)
+        side = {"x": (0, 0), "X": (0, 1), "y": (1, 0), "Y": (1, 1), "z": (2, 0), "Z": (2, 1)}
+        on = {v for k, v in side.items() if k not in skip}
+        outer = (lo, hi)
+        # Retrait d'une face le long d'un axe : nul du côté d'une face absente.
+        inner = [[c[a] + (bevel if s == 0 else -bevel) * ((a, s) in on) for a in range(3)] for s, c in ((0, lo), (1, hi))]
+        unit = lambda a, s: np.eye(3)[a] * (2 * s - 1)
+        for k, f in self.faces((0, 0, 0), (1, 1, 1)).items():  # même ordre des coins que pour un pavé simple
+            if k in skip:
+                continue
+            a, s = side[k]
+            self.quad(mat, M, *[[outer[s][a] if q == a else inner[p[q]][q] for q in range(3)] for p in f], uv=(uvs or {}).get(k), div=div)
+        for a, b, c in ((0, 1, 2), (0, 2, 1), (1, 2, 0)):
+            for s, t in np.ndindex(2, 2):
+                if (a, s) not in on or (b, t) not in on:
+                    continue
+                A, B = np.zeros((2, 3)), np.zeros((2, 3))
+                for e in (0, 1):
+                    A[e, a], A[e, b], A[e, c] = outer[s][a], inner[t][b], inner[e][c]
+                    B[e, a], B[e, b], B[e, c] = inner[s][a], outer[t][b], inner[e][c]
+                self.strip(mat, M, A, B, unit(a, s), unit(b, t), div, edge)
+        for s in np.ndindex(2, 2, 2):
+            if all((a, s[a]) in on for a in range(3)):
+                P = np.array([[outer[s[a]][a] if a == k else inner[s[a]][a] for a in range(3)] for k in range(3)])
+                N = np.array([unit(a, s[a]) for a in range(3)])
+                if np.cross(P[1] - P[0], P[2] - P[0]) @ N.sum(0) < 0:
+                    P, N = P[[0, 2, 1]], N[[0, 2, 1]]
+                self.add(mat, M, P, N, [edge or (0, 0)] * 3)
+
+    @staticmethod
+    def faces(lo, hi):
         x0, y0, z0 = lo
         x1, y1, z1 = hi
-        faces = {
+        return {
             "y": ((x0, y0, z0), (x1, y0, z0), (x1, y0, z1), (x0, y0, z1)),
             "Y": ((x1, y1, z0), (x0, y1, z0), (x0, y1, z1), (x1, y1, z1)),
             "x": ((x0, y1, z0), (x0, y0, z0), (x0, y0, z1), (x0, y1, z1)),
@@ -85,9 +134,45 @@ class Scene:
             "Z": ((x0, y0, z1), (x1, y0, z1), (x1, y1, z1), (x0, y1, z1)),
             "z": ((x0, y1, z0), (x1, y1, z0), (x1, y0, z0), (x0, y0, z0)),
         }
-        for k, f in faces.items():
+
+    def box(self, mat, M, lo, hi, skip="", uvs=None, div=None, bevel=None, edge=None):
+        """Pavé ; `skip` liste les faces à omettre parmi x X y Y z Z, `uvs` fixe l'UV d'une face.
+
+        `bevel` adoucit les arêtes (`edge` : leur UV) ; sans précision, les pièces assez épaisses le sont.
+        """
+        if bevel is None:
+            thin = min(h - l for l, h in zip(lo, hi))
+            bevel = min(0.012, thin * 0.16) if mat in self.SOFT and thin >= 0.055 and not uvs else 0
+        if bevel:
+            return self.soft_box(mat, M, lo, hi, skip, uvs, div, bevel, edge)
+        for k, f in self.faces(lo, hi).items():
             if k not in skip:
                 self.quad(mat, M, *f, uv=(uvs or {}).get(k), div=div)
+
+    def wave(self, mat, M, a, b, c, d, pitch, height, rows=2, seg=6, shape=None, turn=False):
+        """Surface ondulée a-b-c-d : les ondes se succèdent de a vers b.
+
+        `shape` : profil sur une onde, sinus sinon ; `turn` : couche la matière d'un quart de tour.
+        """
+        a, b, c, d = (np.asarray(v, float) for v in (a, b, c, d))
+        n = np.cross(b - a, d - a)
+        n /= np.linalg.norm(n)
+        across = np.linalg.norm(b - a)
+        k = max(1, round(across / pitch))
+        x = np.linspace(0, 1, k * seg + 1)
+        h = (shape or (lambda t: 0.5 - 0.5 * np.cos(2 * math.pi * t)))(x * k % 1.0) * height
+        t = (b - a) / across
+        v = np.linspace(0, 1, rows + 1)[:, None, None]
+        P = (a + (b - a) * x[:, None]) * (1 - v) + (d + (c - d) * x[:, None]) * v + n * h[None, :, None]
+        N = np.broadcast_to(n - np.gradient(h, x * across)[:, None] * t, P.shape)
+        s = self.tiles.get(mat, 1.0)
+        U = np.stack(np.broadcast_arrays(x * across / s, v[:, :, 0] * np.linalg.norm(d - a) / s), 2)
+        if turn:
+            U = U[:, :, ::-1]
+        g = np.arange((rows + 1) * len(x)).reshape(rows + 1, len(x))
+        p00, p10, p11, p01 = g[:-1, :-1].ravel(), g[:-1, 1:].ravel(), g[1:, 1:].ravel(), g[1:, :-1].ravel()
+        i = np.stack([p00, p10, p11, p00, p11, p01], 1).ravel()
+        self.add(mat, M, P.reshape(-1, 3)[i], N.reshape(-1, 3)[i], U.reshape(-1, 2)[i])
 
     def lathe(self, mat, M, profile, seg=12, uv=((0, 0), (1, 1)), arc=2 * math.pi):
         """Solide de révolution autour de Z ; profil = [(rayon, z), ...] de bas en haut."""

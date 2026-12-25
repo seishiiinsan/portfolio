@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 
 import numpy as np
-from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
+from PIL import Image, ImageChops, ImageColor, ImageDraw, ImageFilter, ImageFont
 
 WORK = Path(sys.argv[1])
 OUT = WORK / "tex"
@@ -194,49 +194,118 @@ def windows():
 DRINKS = ["#c9252b", "#1e4fa3", "#f2f2ee", "#1d7a43", "#e7a51e", "#5a2f1a", "#3aa0c9", "#e6722a", "#d8d4c4", "#23262d"]
 
 
-def bottle(d, x, y, w, h, r, can):
+K = 4  # les distributeurs sont dessinés en grand, puis réduits
+
+
+def shade(im, box, col, edge=0.42, gloss=0.55, at=0.24):
+    """Remplit une zone d'une couleur bombée comme un cylindre : bords sombres, reflet vertical."""
+    x0, y0, x1, y1 = (int(v * K) for v in box)
+    u = (np.arange(x1 - x0) + 0.5) / (x1 - x0)
+    body = edge + (1 - edge) * np.sqrt(np.clip(1 - (2 * u - 1) ** 2, 0, 1))
+    shine = gloss * np.exp(-(((u - at) / 0.055) ** 2)) + 0.25 * gloss * np.exp(-(((u - 0.8) / 0.09) ** 2))
+    c = np.array(ImageColor.getrgb(col)[:3], float)[None] * body[:, None] + 255 * shine[:, None]
+    im.paste(Image.fromarray(np.repeat(np.clip(c, 0, 255).astype(np.uint8)[None], y1 - y0, 0)), (x0, y0))
+
+
+def tone(col, k):
+    return "#%02x%02x%02x" % tuple(int(min(255, max(0, v * k))) for v in ImageColor.getrgb(col)[:3])
+
+
+def zoom(*box):
+    return [v * K for v in box]
+
+
+LABEL = ["桜桃", "炭酸", "乳酸", "緑茶", "玉蜀黍", "加糖", "柚子", "蜜柑", "杏仁", "無糖"]  # dans l'ordre de DRINKS
+
+
+def bottle(im, x, y, w, h, r, can):
     c = r.choice(DRINKS)
+    name = LABEL[DRINKS.index(c)]
+    d = ImageDraw.Draw(im)
+    light = sum(ImageColor.getrgb(c)[:3]) > 520
+    ink = "#22303f" if light else "#ffffff"
     if can:
-        d.rounded_rectangle((x, y + h * 0.36, x + w, y + h), 3, fill=c)
-        d.rectangle((x + w * 0.14, y + h * 0.55, x + w * 0.86, y + h * 0.72), fill="#f4f1e8")
-    else:
-        d.rounded_rectangle((x, y + h * 0.22, x + w, y + h), 5, fill=c)
-        d.polygon([(x, y + h * 0.27), (x + w * 0.3, y + h * 0.08), (x + w * 0.7, y + h * 0.08), (x + w, y + h * 0.27)], fill=c)
-        d.rectangle((x + w * 0.3, y, x + w * 0.7, y + h * 0.09), fill="#f6f6f6")
-        d.rectangle((x, y + h * 0.42, x + w, y + h * 0.68), fill="#f4f1e8")
-        d.rectangle((x + w * 0.2, y + h * 0.49, x + w * 0.8, y + h * 0.6), fill=c)
-    d.rectangle((x + w * 0.08, y + h * 0.4, x + w * 0.2, y + h * 0.96), fill="#ffffff")
+        shade(im, (x + 1.5, y + h * 0.355, x + w - 1.5, y + h * 0.4), "#c9ccd2", 0.35)
+        shade(im, (x, y + h * 0.4, x + w, y + h * 0.985), c)
+        shade(im, (x, y + h * 0.56, x + w, y + h * 0.585), "#d8b257")
+        shade(im, (x + 1, y + h * 0.985, x + w - 1, y + h), "#aeb2ba", 0.35)
+        centered(d, zoom(x + 7, y + h * 0.62, w - 14, h * 0.16), name, SANS, ink)
+        for q in (0.82, 0.86, 0.9):
+            d.line(zoom(x + 9, y + h * q, x + w - 9, y + h * q), fill=ink, width=2)
+        return
+    for i in range(24):  # épaule
+        t = i / 24
+        q = w / 2 * (0.42 + 0.58 * math.sin(t * math.pi / 2) ** 1.3)
+        shade(im, (x + w / 2 - q, y + h * (0.1 + 0.2 * t), x + w / 2 + q, y + h * (0.1 + 0.2 * (t + 1 / 24)) + 0.5), tone(c, 0.9), 0.5, 0.6)
+    shade(im, (x, y + h * 0.3, x + w, y + h), tone(c, 0.82), 0.5, 0.6)
+    for q in np.arange(0.74, 0.97, 0.05):  # côtes du plastique
+        shade(im, (x, y + h * q, x + w, y + h * (q + 0.012)), tone(c, 0.55), 0.5, 0.3)
+    shade(im, (x + w * 0.29, y, x + w * 0.71, y + h * 0.085), "#d8402f" if light else "#f2f2f2", 0.5, 0.35)
+    shade(im, (x + w * 0.31, y + h * 0.085, x + w * 0.69, y + h * 0.1), "#dfe3e6", 0.5)
+    shade(im, (x, y + h * 0.4, x + w, y + h * 0.7), "#f4f1e8", 0.55, 0.3)
+    for q in (0.4, 0.655):
+        shade(im, (x, y + h * q, x + w, y + h * (q + 0.045)), c, 0.55, 0.3)
+    centered(d, zoom(x + 6, y + h * 0.465, w - 12, h * 0.15), name, DELA, "#2d4a63" if light else tone(c, 0.7))
 
 
 def vending():
-    base = Image.new("RGB", (1024, 1024))
-    emis = Image.new("RGB", (1024, 1024))
-    for k, body in enumerate(["#e9ecee", "#b01c22"]):
-        r = random.Random(k)
-        b = Image.new("RGB", (512, 1024), body)
+    N = 512 * K
+    base, emis = (Image.new("RGB", (2 * N, 2 * N)) for _ in range(2))
+    for k, body in enumerate(["#dfe2e3", "#a5191f"]):
+        # Peinture vieillie : teinte inégale, bas sali, quelques rayures.
+        grime = np.asarray(clouds(N // 4, N // 2, 70).resize((N, 2 * N), Image.BICUBIC), np.float32) / 255
+        low = np.linspace(0, 1, 2 * N)[:, None] ** 5
+        a = np.array(ImageColor.getrgb(body), np.float32) * (0.9 + 0.12 * grime - 0.42 * low * grime)[..., None]
+        b = Image.fromarray(np.clip(a, 0, 255).astype(np.uint8))
         d = ImageDraw.Draw(b)
-        e = Image.new("RGB", (512, 1024))
+        for _ in range(26):
+            x, y = rnd.uniform(10, 500), rnd.uniform(575, 1015)
+            d.line(zoom(x, y, x + rnd.uniform(-14, 14), y + rnd.uniform(-5, 5)), fill=tone(body, rnd.choice([0.72, 1.15])), width=1)
+        r = random.Random(k)
+        show = Image.new("RGB", (N, 2 * N), "#e9f0f6")
+        ds = ImageDraw.Draw(show)
+        for row in range(3):
+            y = 56 + row * 166
+            for i in range(9):
+                x = 50 + i * 46.5
+                bottle(show, x, y, 34, 116, r, row == 2)
+                sold = r.random() < 0.15
+                ds.rounded_rectangle(zoom(x - 1, y + 129, x + 35, y + 143), 4 * K, fill="#20242a")
+                ds.rounded_rectangle(zoom(x, y + 130, x + 34, y + 142), 3 * K, fill="#ff5a4a" if sold else "#3fb7ee")
+                ds.line(zoom(x + 2, y + 131.5, x + 32, y + 131.5), fill="#ffd0c8" if sold else "#c9f0ff", width=4)
+                price = str((110, 130, 140, 160)[(k * 5 + row * 7 + i * 3) % 4])  # sans toucher au tirage des boissons, que le site connaît
+                centered(ds, zoom(x + 6, y + 133, 22, 7), "売切" if sold else price, SANS, "#ffffff")
+            ds.rectangle(zoom(36, y + 118, 476, y + 127), fill="#8d979f")
+            ds.line(zoom(36, y + 118.5, 476, y + 118.5), fill="#dfe6ea", width=5)
+        window = zoom(34, 40, 478, 560)
+        b.paste(show.crop(window), window[:2])
+        e = Image.new("RGB", (N, 2 * N))
+        e.paste(show.crop(window).point(lambda v: int(v * 0.86)), window[:2])
         de = ImageDraw.Draw(e)
-        for dd in (d, de):
-            dd.rounded_rectangle((34, 40, 478, 560), 10, fill="#f3f8ff")
-            r = random.Random(k)
-            for row in range(3):
-                y = 56 + row * 166
-                for i in range(9):
-                    bottle(dd, 50 + i * 46.5, y, 34, 116, r, row == 2)
-                    dd.rounded_rectangle((52 + i * 46.5, y + 130, 82 + i * 46.5, y + 142), 3, fill="#ff5a4a" if r.random() < 0.15 else "#4fd1ff")
-                dd.rectangle((36, y + 118, 476, y + 126), fill="#9aa4ae")
-        d.rounded_rectangle((330, 610, 470, 800), 8, fill="#30343a")
-        d.rectangle((350, 636, 450, 668), fill="#0b1a10")
-        de.rectangle((356, 644, 420, 660), fill="#46ff8a")
-        d.rectangle((388, 690, 412, 730), fill="#0b0c0e")
-        d.rounded_rectangle((60, 850, 452, 960), 10, fill="#1a1c20")
-        d.rounded_rectangle((74, 862, 438, 930), 8, fill="#0a0b0d")
-        centered(d, (50, 640, 250, 110), "つめたい", MARU, "#1b63c4" if k == 0 else "#ffffff")
-        base.paste(b, (k * 512, 0))
-        emis.paste(e, (k * 512, 0))
-    base.save(OUT / "vending.png")
-    emis.save(OUT / "vending_e.png")
+        plate = lambda dd, box, rad, fill: dd.rounded_rectangle(zoom(*box), rad * K, fill=fill)
+        plate(d, (330, 610, 470, 800), 6, "#2b2f35")
+        plate(d, (334, 614, 466, 796), 5, "#3a3f46")
+        plate(d, (346, 630, 454, 672), 4, "#0b0d0c")
+        plate(d, (352, 690, 412, 704), 3, "#0a0a0b")  # billets
+        plate(de, (354, 706, 410, 708), 1, "#3cff7a")
+        plate(d, (430, 688, 446, 720), 3, "#0a0a0b")  # pièces
+        d.ellipse(zoom(426, 732, 450, 756), fill="#8f959c")
+        d.ellipse(zoom(430, 736, 446, 752), fill="#c9ced4")
+        plate(d, (352, 720, 412, 780), 4, "#15171a")
+        for dd, ic in ((d, "#5fc3ff"), (de, "#2a6f99")):
+            centered(dd, zoom(356, 640, 60, 22), "130", MARU, "#46ff8a")
+            centered(dd, zoom(358, 736, 48, 26), "IC", DELA, ic)
+        plate(d, (60, 850, 452, 960), 9, "#1a1c20")
+        plate(d, (74, 862, 438, 930), 7, "#0a0b0d")
+        for x in range(90, 425, 12):  # grille du bas
+            plate(d, (x, 938, x + 7, 952), 2, "#0c0d0f")
+        centered(d, zoom(50, 640, 250, 110), "つめたい", MARU, "#1b63c4" if k == 0 else "#ffffff")
+        for x in (60, 100, 140):
+            plate(d, (x, 790, x + 32, 814), 3, rnd.choice(["#e9e4d2", "#e7c34a", "#5a87b5"]))
+        base.paste(b, (k * N, 0))
+        emis.paste(e, (k * N, 0))
+    base.resize((2048, 2048), Image.LANCZOS).save(OUT / "vending.png")
+    emis.resize((2048, 2048), Image.LANCZOS).save(OUT / "vending_e.png")
 
 
 # --- Affiches, tissus, lanternes -------------------------------------------

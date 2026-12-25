@@ -61,7 +61,7 @@ function clothing(map: THREE.Texture, cloth: [number, number, number]) {
         gl_Position = projectionMatrix * viewMatrix * w;
       }`,
     fragmentShader: /* glsl */ `
-      uniform sampler2D tMap; uniform vec3 uCloth;
+      uniform sampler2D tMap; uniform vec3 uCloth; uniform float uWet;
       varying vec3 vN, vP, vK; varying vec2 vUv;
       ${PULSE_GLSL}
       ${FOG_GLSL}
@@ -74,18 +74,72 @@ function clothing(map: THREE.Texture, cloth: [number, number, number]) {
         v /= dist;
         vec3 n = normalize( vN );
         if ( ! gl_FrontFacing ) n = -n;
-        bool canopy = vK.g > 0.75, screen = vK.g > 0.25 && vK.g < 0.75;
+        // La matière est écrite dans les sommets : peau 0,2, poil 0,35, écran 0,5, œil 0,7, toile 1.
+        float k = vK.g;
+        bool canopy = k > 0.85, eye = k > 0.6 && ! canopy, screen = k > 0.43 && k < 0.6, hair = k > 0.28 && k <= 0.43, skin = k > 0.1 && k <= 0.28;
+        bool fabric = vK.b > 0.5;
         vec3 base = tex.rgb * mix( vec3( 0.8 ), uCloth, vK.b );
+        // Relief tiré de la texture : mailles, plis et coutures accrochent la lumière quand on est tout près.
+        float close = smoothstep( 9.0, 2.5, dist );
+        if ( close > 0.0 && ! screen && ! eye ) {
+          float h = dot( texture2D( tMap, vUv, -0.5 ).rgb, vec3( 0.333 ) );
+          h = sqrt( h ) * ( skin ? 0.0028 : hair ? 0.008 : 0.015 );
+          vec3 dx = dFdx( vP ), dy = dFdy( vP );
+          vec3 a = cross( dy, n ), b = cross( n, dx );
+          float det = dot( dx, a );
+          vec3 slope = sign( det ) * ( dFdx( h ) * a + dFdy( h ) * b );
+          vec3 bent = normalize( abs( det ) * n - slope * close );
+          n = dot( bent, bent ) > 0.5 ? bent : n;
+        }
+        // Sinon, un grain de tissage que la texture n'a pas.
+        if ( fabric ) n = normalize( n + 0.05 * close * vec3( sin( vUv.x * 2600.0 ), sin( vUv.y * 2600.0 ), 0.0 ) );
         float axis = 5.0 * sin( -vP.z / 24.0 );
+        float u = vP.x - axis;
         // On passe d'une enseigne à l'autre : la lumière monte et descend, plus chaude ou plus froide.
         float near = 0.5 + 0.5 * sin( vP.z * 0.83 + 1.3 * sin( vP.z * 0.31 ) );
-        vec3 l = street( n, v, vP.x - axis ) * mix( vec3( 1.12, 1.16, 1.36 ), vec3( 1.85, 1.68, 1.45 ), near ) * dawn( vP.z );
-        float shade = canopy ? 1.0 : mix( 0.3, 1.0, vK.r );
-        vec3 c = base * l * shade;
-        float rim = pow( 1.0 - abs( dot( n, v ) ), 3.5 );
-        c += rim * l * shade * ( canopy ? 0.2 : 0.05 + 0.12 * vK.b );
-        if ( canopy ) c += base * vec3( 0.32, 0.27, 0.3 ) * dawn( vP.z ); // la toile laisse passer un peu de lumière
-        if ( screen ) c = base * 1.5;
+        vec3 tint = mix( vec3( 1.12, 1.16, 1.36 ), vec3( 1.85, 1.68, 1.45 ), near ) * dawn( vP.z );
+        vec3 l = street( n, v, u ) * tint * 0.86;
+        // Une vitrine toute proche, d'un côté puis de l'autre, sculpte le corps.
+        vec2 keys = pow( 0.5 + 0.5 * sin( vec2( vP.z * 0.62, vP.z * 0.53 + 2.4 ) ), vec2( 1.5 ) ) * dawn( vP.z ) * mix( 1.0, 0.25, clamp( ( uBoost - 1.0 ) / 1.4, 0.0, 1.0 ) );
+        l += vec3( 2.1, 1.45, 0.85 ) * keys.x * pow( max( dot( n, normalize( vec3( -1.0, 0.25, 0.5 ) ) ), 0.0 ), 1.4 );
+        l += vec3( 1.5, 1.45, 1.75 ) * keys.y * pow( max( dot( n, normalize( vec3( 1.0, 0.3, 0.4 ) ) ), 0.0 ), 1.4 );
+        float shade = canopy ? 1.0 : mix( 0.24, 1.0, vK.r );
+        // Les jambes voient moins de ciel que les épaules, et le sol leur renvoie peu.
+        if ( ! canopy ) shade *= mix( 0.62, 1.0, smoothstep( 0.0, 1.15, vP.y + 0.25 * n.y ) );
+        float facing = max( dot( n, v ), 0.0 );
+        vec3 c;
+        // Reflet des vitrines de part et d'autre, sur ce qui brille un peu.
+        vec3 halfL = normalize( v + vec3( 0.9, 0.35, 0.1 ) ), halfR = normalize( v + vec3( -0.9, 0.35, 0.1 ) );
+        vec3 top = normalize( v + vec3( 0.0, 1.0, 0.25 ) );
+        if ( skin ) {
+          // La lumière diffuse sous la peau : l'ombre y rougit, et rien n'y brûle.
+          vec3 soft = street( normalize( n + 0.55 * v ), v, u ) * tint * 0.9;
+          vec3 under = mix( l, soft, vec3( 0.75, 0.42, 0.28 ) );
+          c = base * under * mix( vec3( shade ), vec3( 1.0, 0.72, 0.62 ), 0.18 * ( 1.0 - shade ) );
+          c = c / ( 1.0 + 0.55 * dot( c, vec3( 0.333 ) ) );
+          float shine = pow( max( dot( n, halfL ), 0.0 ), 26.0 ) + pow( max( dot( n, halfR ), 0.0 ), 26.0 ) + 0.8 * pow( max( dot( n, top ), 0.0 ), 34.0 );
+          c += min( l, vec3( 1.6 ) ) * shade * shine * 0.055;
+          c += pow( 1.0 - facing, 4.0 ) * min( l, vec3( 1.5 ) ) * shade * 0.07;
+        } else if ( hair ) {
+          // Mèches : le reflet s'étire en anneau autour de la tête.
+          float strand = dot( tex.rgb, vec3( 0.333 ) );
+          float ring = pow( max( 1.0 - abs( dot( normalize( vec3( 0.0, 1.0, 0.0 ) - n * n.y ), top ) - 0.12 ), 0.0 ), 14.0 );
+          c = base * l * shade * 0.9 + min( l, vec3( 1.6 ) ) * shade * ring * ( 0.02 + 0.32 * strand );
+        } else if ( eye ) {
+          c = base * min( l, vec3( 1.2 ) ) * 0.72;
+          c += vec3( 0.9, 0.85, 0.8 ) * pow( max( dot( n, top ), 0.0 ), 180.0 ) * dawn( vP.z );
+        } else if ( canopy ) {
+          c = base * l * 0.9 + pow( 1.0 - facing, 3.5 ) * l * 0.07;
+          c += base * vec3( 0.32, 0.27, 0.3 ) * dawn( vP.z ); // la toile laisse passer un peu de lumière
+          c += l * uWet * pow( max( dot( n, top ), 0.0 ), 90.0 ) * 0.16;
+        } else if ( screen ) {
+          c = base * 1.5;
+        } else {
+          // Tissu : duvet qui s'éclaire en lumière rasante ; cuir des chaussures : reflets nets.
+          c = base * l * shade;
+          c += pow( 1.0 - facing, 3.2 ) * l * shade * ( fabric ? 0.05 + 0.32 * base : vec3( 0.08 ) );
+          if ( ! fabric ) c += l * shade * ( pow( max( dot( n, halfL ), 0.0 ), 40.0 ) + pow( max( dot( n, halfR ), 0.0 ), 40.0 ) + pow( max( dot( n, top ), 0.0 ), 30.0 ) ) * 0.12;
+        }
         gl_FragColor = vec4( mix( c, HAZE, veil( dist ) ), 1.0 );
         ${OUT}`,
   });
@@ -109,7 +163,8 @@ function shadow() {
       polygonOffsetFactor: -2,
       polygonOffsetUnits: -2,
       vertexShader: "varying vec2 vQ; void main() { vQ = uv * 2.0 - 1.0; gl_Position = projectionMatrix * modelViewMatrix * vec4( position, 1.0 ); }",
-      fragmentShader: "varying vec2 vQ; void main() { float d = 1.0 - min( length( vQ ), 1.0 ); gl_FragColor = vec4( vec3( 0.0 ), 0.62 * d * d ); }",
+      fragmentShader: "uniform float uDark; varying vec2 vQ; void main() { float d = 1.0 - min( length( vQ ), 1.0 ); gl_FragColor = vec4( vec3( 0.0 ), uDark * d * d ); }",
+      uniforms: { uDark: { value: 0.62 } },
     }),
   );
 }
@@ -121,6 +176,8 @@ type Walker = Stroller & {
   /** Durée d'un cycle de marche dans le fichier. */
   length: number;
   manners: Manners;
+  /** Chaque pied et son ombre, qui se resserre quand il se pose. */
+  feet: { bone: THREE.Object3D; dark: THREE.Mesh<THREE.PlaneGeometry, THREE.ShaderMaterial> }[];
 };
 
 /** Ce que chacun fait en croisant le visiteur : tous regardent, certains s'inclinent, d'autres font signe. */
@@ -233,10 +290,17 @@ export default function People({ lite, dry }: { lite: boolean; dry: boolean }) {
         if (lite) m.layers.set(DETAIL_LAYER);
       });
       const dark = floor.clone();
-      dark.scale.set(0.95, 1, 0.95);
+      dark.scale.set(1.15, 1, 1.15);
       dark.position.y = 0.012;
       dark.layers.set(DETAIL_LAYER);
       root.add(dark);
+      const feet = ["foot_l", "foot_r"].map((name) => {
+        const dark = shadow();
+        dark.position.y = 0.014;
+        dark.layers.set(DETAIL_LAYER);
+        root.add(dark);
+        return { bone: bone(root, name), dark };
+      });
       group.add(root);
       const mixer = new THREE.AnimationMixer(root);
       const clip = gltf.animations.find((a) => a.name === who)!;
@@ -245,7 +309,7 @@ export default function People({ lite, dry }: { lite: boolean; dry: boolean }) {
         bones: Object.fromEntries(BONES.map((b) => [b, bone(root, b)])) as Manners["bones"],
         rest: new Map(), gesture: BUSY.has(who) || i % 2 ? "salut" : "main", look: 0, turn: 0, tilt: 0, since: -1, again: 0, foot: 0,
       };
-      return { root, mixer, action, length: clip.duration, manners, ...stroller(i, root.userData.stride as number) };
+      return { root, mixer, action, length: clip.duration, manners, feet, ...stroller(i, root.userData.stride as number) };
     });
     return { group, walkers };
   }, [gltf, lite, dry]);
@@ -254,6 +318,10 @@ export default function People({ lite, dry }: { lite: boolean; dry: boolean }) {
     () => () => {
       for (const w of walkers) {
         w.mixer.stopAllAction();
+        for (const { dark } of w.feet) {
+          dark.geometry.dispose();
+          dark.material.dispose();
+        }
         w.root.traverse((o) => {
           const m = o as THREE.SkinnedMesh;
           if (m.isSkinnedMesh) {
@@ -284,6 +352,14 @@ export default function People({ lite, dry }: { lite: boolean; dry: boolean }) {
       w.manners.rest.clear();
       w.mixer.update(0);
       if (hits.current[i]) hits.current[i]!.position.copy(w.root.position);
+      w.root.updateMatrixWorld();
+      for (const { bone, dark } of w.feet) {
+        w.root.worldToLocal(bone.getWorldPosition(v1));
+        const lift = THREE.MathUtils.clamp((v1.y - 0.09) / 0.2, 0, 1);
+        dark.position.set(v1.x, 0.014, v1.z + 0.07);
+        dark.scale.set(0.24 + 0.2 * lift, 1, 0.42 + 0.2 * lift);
+        dark.material.uniforms.uDark.value = 0.8 * (1 - lift) ** 1.5;
+      }
       if (world.reduced) continue;
       if (w.s - me < 12) greet(w, me, dt);
       // Ses pas rident les flaques et s'entendent quand il est proche.

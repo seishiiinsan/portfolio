@@ -51,11 +51,49 @@ if ( uSnow > 0.0 ) {
 }`;
 
 /**
+ * Usure des façades : crasse au pied des murs, coulures de pluie, taches, poussière sur ce qui
+ * regarde le ciel. Rien n'est répété, tout vient de la place du point dans la rue.
+ */
+type Wear = { grime: number; rust?: number };
+const WEAR: Record<string, Wear> = {
+  concrete: { grime: 1 }, concrete_dark: { grime: 0.8 }, plaster: { grime: 1 }, corrugated: { grime: 0.9, rust: 0.8 },
+  brick: { grime: 0.6 }, tile_white: { grime: 0.75 }, tile_brown: { grime: 0.5 }, tile_grey: { grime: 0.6 }, mosaic: { grime: 0.6 },
+  shutter: { grime: 0.9, rust: 0.7 }, metal_dark: { grime: 0.6, rust: 0.45 }, alu: { grime: 0.5 }, pipe: { grime: 1, rust: 0.25 }, white: { grime: 0.8, rust: 0.3 },
+  awning: { grime: 0.9, rust: 0.35 }, kawara: { grime: 0.8 }, wood: { grime: 0.6 }, misc: { grime: 0.7, rust: 0.4 }, kit: { grime: 0.3 },
+};
+const WEATHERING = ({ grime, rust = 0 }: Wear) => /* glsl */ `
+float worn = 0.0;
+{
+  float away = distance( vStreet, cameraPosition );
+  float out_ = 1.0 - step( 4.12, abs( vStreet.x - 5.0 * sin( -vStreet.z / 24.0 ) ) ) * step( vStreet.y, 2.74 );
+  vec3 face = normalize( cross( dFdx( vStreet ), dFdy( vStreet ) ) );
+  float wall = 1.0 - smoothstep( 0.35, 0.7, abs( face.y ) );
+  // Abscisse le long du mur, quelle que soit son orientation.
+  float t = vStreet.z * 1.0 + vStreet.x * 1.7;
+  float broad = snowNoise( vec2( t * 0.55, vStreet.y * 0.42 + 7.0 ) );
+  float patchy = snowNoise( vec2( t * 2.3 + 11.0, vStreet.y * 1.7 ) );
+  float fine = mix( 0.5, snowNoise( vec2( t, vStreet.y ) * 34.0 ), smoothstep( 26.0, 8.0, away ) );
+  // Coulures : de longs traits verticaux, plus serrés par endroits.
+  float run = snowNoise( vec2( t * 9.0, vStreet.y * 0.33 ) ) * 0.6 + snowNoise( vec2( t * 27.0, vStreet.y * 0.7 + 3.0 ) ) * 0.4;
+  run = smoothstep( 0.5, 0.86, run ) * smoothstep( 0.25, 0.7, broad ) * wall;
+  float foot = exp( -max( vStreet.y, 0.0 ) * 3.4 ) * ( 0.45 + 0.9 * patchy );
+  float stain = smoothstep( 0.42, 0.85, broad * 0.6 + patchy * 0.3 + fine * 0.18 );
+  worn = clamp( ( 0.62 * run + 0.75 * foot + 0.42 * stain ) * ${grime.toFixed(2)} * out_, 0.0, 0.85 );
+  vec3 dirt = diffuseColor.rgb * vec3( 0.36, 0.33, 0.28 ) + vec3( 0.006, 0.0055, 0.004 );
+  diffuseColor.rgb = mix( diffuseColor.rgb * mix( vec3( 1.0 ), vec3( 1.06, 1.0, 0.92 ) * ( 0.82 + 0.36 * broad ), out_ ), dirt, worn );
+  diffuseColor.rgb *= 1.0 + 0.16 * ( fine - 0.5 ) * out_;
+  ${rust ? `float eaten = smoothstep( 0.7, 0.82, patchy * 0.55 + fine * 0.35 + broad * 0.22 + 0.25 * foot ) * ${rust.toFixed(2)} * out_;
+  diffuseColor.rgb = mix( diffuseColor.rgb, vec3( 0.13, 0.05, 0.022 ) * ( 0.55 + 0.9 * fine ), eaten );
+  worn = max( worn, eaten );` : ""}
+}`;
+
+/**
  * L'éclairage de la rue est précalculé (Cycles) et stocké par sommet dans COLOR_0,
  * encodé en racine carrée. On l'injecte comme irradiance ; l'environnement ne sert
  * plus qu'aux reflets, atténués là où la lumière n'arrive pas.
  */
 function bakedLighting(m: THREE.MeshStandardMaterial, move = "", alley = false) {
+  const wear = WEAR[m.name];
   m.onBeforeCompile = (s) => {
     feed(s);
     s.vertexShader = s.vertexShader
@@ -65,7 +103,9 @@ function bakedLighting(m: THREE.MeshStandardMaterial, move = "", alley = false) 
       .replace("#include <common>", `#include <common>\nvarying vec3 vStreet, vDay;\nuniform vec3 uVault, uLow, uHigh, uLamps;\n${PULSE_GLSL}\n${SNOW_GLSL}\n${TRAIN_GLSL}\n${ALLEY_GLSL}`)
       .replace("#include <clipping_planes_fragment>", `#include <clipping_planes_fragment>${alley ? "" : GATES}`)
       .replace("#include <normal_fragment_maps>", `#include <normal_fragment_maps>\n${SNOWFALL(alley)}`)
-      .replace("#include <color_fragment>", "")
+      .replace("#include <color_fragment>", wear ? WEATHERING(wear) : "")
+      .replace("#include <roughnessmap_fragment>", `#include <roughnessmap_fragment>${wear ? "\nroughnessFactor = mix( roughnessFactor, 0.94, worn );" : ""}`)
+      .replace("#include <metalnessmap_fragment>", `#include <metalnessmap_fragment>${wear ? "\nmetalnessFactor *= 1.0 - worn;" : ""}`)
       .replace("#include <opaque_fragment>", `${SANITIZE}#include <opaque_fragment>`)
       .replace(
         "#include <lights_fragment_maps>",
@@ -97,7 +137,7 @@ function bakedLighting(m: THREE.MeshStandardMaterial, move = "", alley = false) 
         `,
       );
   };
-  m.customProgramCacheKey = () => `baked${alley}${move}`;
+  m.customProgramCacheKey = () => `baked${alley}${move}${wear ? `${wear.grime}/${wear.rust ?? 0}` : ""}`;
 }
 
 /** Rideau d'entrée : tenu par sa tringle à 2,15 m, il flotte par le bas. */
@@ -105,23 +145,31 @@ const NOREN = "float low = clamp( ( 2.15 - street.y ) / 0.65, 0.0, 1.0 ); street
 /** Lanterne : elle pend à son fil. Dans l'atlas, v donne la hauteur sur le papier. */
 const LANTERN = "float low = fract( uv.y * 4.0 ); float a = breeze( aSeat.y * 40.0 ) * ( 0.012 + 0.035 * low ); street.xz += a * vec2( 1.0, 0.45 );";
 
+/** Le papier d'une lanterne ou la toile d'un store : vif en face de l'ampoule, plus sourd sur les bords. */
+const PAPER = /* glsl */ `{
+  float facing = clamp( dot( normalize( vFace ), normalize( cameraPosition - vStreet ) ), 0.0, 1.0 );
+  outgoingLight *= mix( vec3( 0.34, 0.2, 0.16 ), vec3( 1.12 ), pow( facing, 0.8 ) );
+}
+`;
+
 /** Au loin, les immeubles ne sont la nuit que des fenêtres ; de jour, leur béton prend la lumière du ciel. */
 const TOWER = "outgoingLight += uVault * vec3( 0.2, 0.21, 0.23 ) * ( 0.75 + 0.5 * smoothstep( 0.02, 0.2, diffuseColor.g ) );\n";
 /** Surface lumineuse : couleur pure, qui s'allume avec la rue et fatigue parfois. */
 function lamp(m: THREE.MeshBasicMaterial | THREE.MeshStandardMaterial, move = "", alley = false) {
   const kind = m.name === "window" || m.name === "tower" ? "y" : m.name === "lamp" ? "z" : "x";
+  const paper = m.name === "lantern";
   m.onBeforeCompile = (s) => {
     feed(s);
     s.vertexShader = s.vertexShader
-      .replace("#include <common>", `#include <common>\nattribute vec2 aSeat;\nvarying float vPower;\nvarying vec3 vStreet;\nuniform vec3 uGlow;\n${PULSE_GLSL}\n${BREEZE}`)
-      .replace("#include <project_vertex>", `${swayProject(move)}\nvPower = power( aSeat ) * greet( aSeat.x ) * uGlow.${kind};\nvStreet = street.xyz;`);
+      .replace("#include <common>", `#include <common>\nattribute vec2 aSeat;\nvarying float vPower;\nvarying vec3 vStreet;${paper ? "\nvarying vec3 vFace;" : ""}\nuniform vec3 uGlow;\n${PULSE_GLSL}\n${BREEZE}`)
+      .replace("#include <project_vertex>", `${swayProject(move)}\nvPower = power( aSeat ) * greet( aSeat.x ) * uGlow.${kind};\nvStreet = street.xyz;${paper ? "\nvFace = mat3( modelMatrix ) * normal;" : ""}`);
     s.fragmentShader = s.fragmentShader
-      .replace("#include <common>", `#include <common>\nvarying float vPower;\nvarying vec3 vStreet;\nuniform vec3 uVault;\n${ALLEY_GLSL}`)
+      .replace("#include <common>", `#include <common>\nvarying float vPower;\nvarying vec3 vStreet;${paper ? "\nvarying vec3 vFace;" : ""}\nuniform vec3 uVault;\n${ALLEY_GLSL}`)
       .replace("#include <clipping_planes_fragment>", `#include <clipping_planes_fragment>${alley ? "" : GATES}`)
       .replace("#include <emissivemap_fragment>", "#include <emissivemap_fragment>\ntotalEmissiveRadiance *= vPower;")
-      .replace("#include <opaque_fragment>", `${"emissive" in m ? "" : `outgoingLight *= vPower;\n${m.name === "tower" ? TOWER : ""}`}${SANITIZE}#include <opaque_fragment>`);
+      .replace("#include <opaque_fragment>", `${"emissive" in m ? "" : `outgoingLight *= vPower;\n${m.name === "tower" ? TOWER : paper ? PAPER : ""}`}${SANITIZE}#include <opaque_fragment>`);
   };
-  m.customProgramCacheKey = () => `lamp${alley}${kind}${m.name === "tower"}${move}`;
+  m.customProgramCacheKey = () => `lamp${alley}${kind}${m.name === "tower"}${paper}${move}`;
   return m;
 }
 
@@ -200,17 +248,17 @@ export function prepareStreet(root: THREE.Object3D, anisotropy: number) {
     } else if (!done.has(src)) {
       done.add(src);
       if (name === "vending") src.emissiveIntensity = 1.25;
-      if (src.normalMap) src.normalScale.setScalar(1.25);
+      if (src.normalMap) src.normalScale.setScalar(name.startsWith("kit") ? 1 : 1.5);
       if (src.aoMap) src.aoMapIntensity = 0.9;
       // Dehors, tout est humide : un peu plus lisse que la matière sèche.
       if (src.map && !SHOP.has(name)) src.roughness *= 0.82;
-      if (name === "scan") src.metalness = 0.3; // sans reflet fidèle de la pièce, un métal pur paraîtrait noir
+      if (name === "scan" || name === "kit") src.metalness = 0.3; // sans reflet fidèle de la pièce, un métal pur paraîtrait noir
       if (name === "vinyl") src.depthWrite = false;
       src.vertexColors = true;
       bakedLighting(src, name === "noren" ? NOREN : "");
     }
     mesh.matrixAutoUpdate = false;
     if (name === "vinyl") mesh.renderOrder = 1; // avant la vitre qui le recouvre
-    if (name.startsWith("prop:") || SHOP.has(name) || name === "cable" || name === "rubber" || name === "bike") mesh.layers.set(DETAIL_LAYER);
+    if (name.startsWith("kit") || SHOP.has(name) || name === "cable" || name === "rubber" || name === "bike") mesh.layers.set(DETAIL_LAYER);
   });
 }

@@ -38,7 +38,7 @@ function tree(narrow: boolean) {
   const how: number[] = [];
   const bulbs: Bulb[] = [];
   const balls: Bulb[] = [];
-  const tiers = 19;
+  const tiers = 25;
   let id = 0;
   for (let i = 0; i < tiers; i++) {
     const t = i / (tiers - 1);

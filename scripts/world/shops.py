@@ -50,10 +50,55 @@ class Shops:
         q(wall, M, (X, D, f), (X, y0, f), (X, y0, h), (X, D, h), div=0.3)
         q(back or wall, M, (-X, D, f), (X, D, f), (X, D, h), (-X, D, h), div=0.22)
         b = self.s.box  # plinthe et corniche
-        for z0, z1 in ((f, f + 0.09), (h - 0.07, h)):
-            b("oak", M, (-X, D - 0.02, z0), (X, D, z1), skip="Y")
-            b("oak", M, (-X, y0, z0), (-X + 0.02, D, z1), skip="x")
-            b("oak", M, (X - 0.02, y0, z0), (X, D, z1), skip="X")
+        for z0, z1, d in ((f, f + 0.09, 0.02), (h - 0.05, h, 0.028)):
+            b("oak", M, (-X, D - d, z0), (X, D, z1), skip="Yz" if z0 == f else "YZ", bevel=0.005)
+            b("oak", M, (-X, y0, z0), (-X + d, D, z1), skip="xz" if z0 == f else "xZ", bevel=0.005)
+            b("oak", M, (X - d, y0, z0), (X, D, z1), skip="Xz" if z0 == f else "XZ", bevel=0.005)
+        self.overhead(M, X, D, h, ceiling)
+        self.fittings(M, X, D, h)
+
+    def overhead(self, M, X, D, h, ceiling):
+        """Plafond : dalles sur ossature, climatiseur, détecteurs ; ou solives quand il est en bois."""
+        s, y0 = self.s, 0.12
+        if ceiling == "walnut":
+            n = max(3, round(2 * X / 0.62))
+            for i in range(1, n):
+                x = -X + 2 * X * i / n
+                s.box("walnut", M, (x - 0.035, y0, h - 0.09), (x + 0.035, D, h), skip="yYZ", div=0.5, bevel=0.006)
+        else:
+            n, m = round(2 * X / 0.6), round((D - y0) / 0.6)
+            for i in range(1, n):
+                x = -X + 2 * X * i / n
+                s.box("white", M, (x - 0.012, y0, h - 0.006), (x + 0.012, D, h), skip="yYZ", div=0.6, bevel=0)
+            for i in range(1, m):
+                y = y0 + (D - y0) * i / m
+                s.box("white", M, (-X, y - 0.012, h - 0.006), (X, y + 0.012, h), skip="xXZ", div=0.6, bevel=0)
+        # climatiseur à quatre voies, vers le fond, hors des dalles lumineuses
+        A = M @ T(X * 0.42, D * 0.72, h)
+        s.box("white", A, (-0.4, -0.4, -0.045), (0.4, 0.4, 0), skip="Z", div=0.3, bevel=0.012)
+        for i in range(5):
+            s.box("rubber", A, (-0.2, -0.17 + i * 0.075, -0.047), (0.2, -0.14 + i * 0.075, -0.044), skip="Z", div=1, bevel=0)
+        for k in range(4):
+            Q = A @ RZ(k * math.pi / 2)
+            s.box("rubber", Q, (-0.27, -0.35, -0.0475), (0.27, -0.305, -0.044), skip="Z", div=1, bevel=0)
+            s.box("white", Q, (-0.26, -0.338, -0.056), (0.26, -0.318, -0.046), skip="Z", div=1, bevel=0.002)
+        for x, y, r in ((-X * 0.45, D * 0.62, 0.05), (X * 0.1, D * 0.85, 0.035), (-X * 0.2, 0.55, 0.05)):
+            s.lathe("white", M @ T(x, y, h) @ RX(math.pi), [(0, 0.03), (r * 0.6, 0.03), (r, 0.012), (r, 0)][::-1], 14)
+
+    def fittings(self, M, X, D, h):
+        """Ce qui traîne sur tous les murs : goulotte, prises, interrupteurs, tableau, extincteur."""
+        s = self.s
+        for side in (-1, 1):
+            W = M @ T(side * X, 0.62 + 0.2 * side, 0) @ RZ(-side * math.pi / 2)  # x : le long du mur, y négatif : vers la pièce
+            s.box("white", W, (-0.035, -0.009, 0.27), (0.035, 0, 0.39), skip="Y", div=1, bevel=0.003)
+            for z in (0.31, 0.35):
+                s.box("rubber", W, (-0.012, -0.0098, z - 0.006), (0.012, -0.0088, z + 0.006), skip="Y", div=1, bevel=0)
+        W = M @ T(X, 0.42) @ RZ(-math.pi / 2)
+        s.box("white", W, (-0.04, -0.01, 1.2), (0.04, 0, 1.32), skip="Y", div=1, bevel=0.003)
+        for z in (1.235, 1.275):
+            s.box("white", W, (-0.022, -0.015, z), (0.022, -0.009, z + 0.03), skip="Y", div=1, bevel=0.002)
+        s.box("white", M, (-X + 0.028, D - 0.045, h - 0.05 - 0.06), (X - 0.028, D, h - 0.05), skip="YZ", div=0.4, bevel=0.006)
+        s.box("white", M, (-X, D - 0.028, 0.15), (-X + 0.04, D, h - 0.1), skip="xYzZ", div=0.4, bevel=0.006)
 
     def panels_light(self, M, X, D, h, n, light="tube"):
         """Dalles lumineuses encastrées."""
