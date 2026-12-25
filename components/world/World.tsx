@@ -18,8 +18,9 @@ import Boards, { boardPose } from "./Boards";
 import { useGlb, warm } from "./load";
 import { DETAIL_LAYER, prepareStreet } from "./materials";
 import { linkFor, panelTexture, type Fonts } from "./panels";
-import { AWAKE, powerAt, pulse } from "./pulse";
+import { AWAKE, greetAt, powerAt, pulse, splash } from "./pulse";
 import { touchable } from "./touch";
+import Train from "./Train";
 import Vending from "./Vending";
 
 type Weather = "neige" | "sec" | "pluie";
@@ -129,7 +130,7 @@ function Panels({ fonts, scale }: { fonts: Fonts; scale: number }) {
   );
   useEffect(() => () => items.forEach((i) => (i.material.map!.dispose(), i.material.dispose())), [items]);
   useFrame(() => {
-    for (const { material, p, seed } of items) material.color.setScalar(PANEL_GLOW * powerAt(p.center[2], seed));
+    for (const { material, p, seed } of items) material.color.setScalar(PANEL_GLOW * powerAt(p.center[2], seed) * (0.9 + 0.16 * greetAt(p.center[2])));
   });
 
   return items.map(({ key, p, m, material, open }) => (
@@ -155,6 +156,7 @@ function Pulse() {
   useFrame((_, delta) => {
     const dt = Math.min(delta, 0.1);
     if (!world.reduced) pulse.time.value += dt;
+    pulse.me.value = world.z;
     // Qui se met en marche n'attend pas : l'allumage presse le pas avec lui.
     if (pulse.wake.value < AWAKE) pulse.wake.value += dt * (world.target > 0.02 ? 4 : 1);
   });
@@ -193,7 +195,7 @@ function CameraRig({ focus }: { focus: RefObject<DepthOfFieldEffect | null> }) {
     cam.updateProjectionMatrix();
     return computeStops(cam.fov, aspect);
   }, [camera, size]);
-  const tmp = useMemo(() => ({ look: new THREE.Vector3(), dir: new THREE.Vector3(), p: new THREE.Vector2(), s: NaN, t: 0, blur: 0, shop: null as PlaceId | null, go: getVisit() ? 1 : 0, eye: new THREE.Vector3(), at: new THREE.Vector3(), way: [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()], from: new THREE.Quaternion() }), []);
+  const tmp = useMemo(() => ({ look: new THREE.Vector3(), dir: new THREE.Vector3(), p: new THREE.Vector2(), s: NaN, t: 0, blur: 0, shop: null as PlaceId | null, go: getVisit() ? 1 : 0, foot: 0, dirNow: new THREE.Vector3(), eye: new THREE.Vector3(), at: new THREE.Vector3(), way: [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()], from: new THREE.Quaternion() }), []);
   // Au doigt, le « pointeur » saute d'un toucher à l'autre : le regard ne le suit pas.
   const mouse = useMemo(() => matchMedia("(hover: hover) and (pointer: fine)").matches, []);
 
@@ -248,10 +250,23 @@ function CameraRig({ focus }: { focus: RefObject<DepthOfFieldEffect | null> }) {
       world.steps += Math.min(speed / STRIDE, CADENCE) * h;
       tmp.t += h;
       const beat = world.steps * Math.PI;
+      // Le pied se pose un peu devant : l'onde s'élargit et remonte dans le champ de vision.
+      const foot = Math.floor(world.steps);
+      if (foot !== tmp.foot) {
+        tmp.foot = foot;
+        const side = foot % 2 ? 0.16 : -0.16;
+        if (!getVisit()) splash(cam.position.x + side + (curveX(s + 1.7) - curveX(s)), cam.position.z - 1.7, 0.45 + 0.55 * world.pace);
+      }
       const sideways = (Math.sin(beat) * 0.016 * world.pace + Math.sin(tmp.t * 0.5) * 0.004) / n;
       cam.position.x += sideways;
       cam.position.z -= sideways * curveSlope(s);
       cam.position.y += (Math.abs(Math.sin(beat)) - 0.5) * 0.026 * world.pace + Math.sin(tmp.t * 1.1) * 0.003;
+    }
+    if (!world.reduced && pulse.shiver.value > 0) {
+      // Le métro passe : la rue tremble à peine sous les pieds.
+      const jolt = pulse.shiver.value * 0.0075;
+      cam.position.y += jolt * (Math.sin(tmp.t * 61) + 0.6 * Math.sin(tmp.t * 87 + 1));
+      cam.position.x += jolt * 0.5 * Math.sin(tmp.t * 73);
     }
     tmp.s = s;
     tmp.look.copy(cam.position).add(tmp.dir);
@@ -297,8 +312,10 @@ function CameraRig({ focus }: { focus: RefObject<DepthOfFieldEffect | null> }) {
       cam.quaternion.slerpQuaternions(tmp.from, cam.quaternion.clone(), turn);
     } else if (!visit) tmp.shop = null;
     world.x = cam.position.x;
+    world.eye = cam.position.y;
     world.z = cam.position.z;
-    world.yaw = Math.atan2(-(tmp.dir.x), -tmp.dir.z) - tmp.p.x * 0.17 * free;
+    cam.getWorldDirection(tmp.dirNow);
+    world.yaw = Math.atan2(-tmp.dirNow.x, -tmp.dirNow.z);
 
     // Mise au point sur la boutique devant laquelle on s'arrête ; le reste s'adoucit.
     const lens = focus.current;
@@ -428,6 +445,7 @@ export default function World({ lite, fonts, onReady }: { lite: boolean; fonts: 
         <Panels fonts={fonts} scale={lite ? 0.75 : 1} />
         <Street url={lite ? "/world/street-lite.glb" : "/world/street.glb"} shops={lite ? "/world/shops-lite.glb" : "/world/shops.glb"} reflection={lite ? 0.35 : 0.5} rain={world.reduced || !rain ? 0 : 1} />
         <Life lite={lite} rain={rain} dry={weather === "sec"} />
+        <Train lite={lite} />
         <Vending />
         <Arcade fonts={fonts} />
         {Decor && <Decor lite={lite} />}

@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import { BAKED_RANGE } from "@/lib/street";
-import { BREEZE, PULSE_GLSL, SNOW_GLSL, feed, seatLamps, swayProject } from "./pulse";
+import { LINE } from "@/lib/train";
+import { BREEZE, PULSE_GLSL, SNOW_GLSL, TRAIN_GLSL, feed, seatLamps, swayProject } from "./pulse";
 
 /** Relève l'éclairage cuit à l'exposition choisie pour l'image. */
 export const BAKED_GAIN = 1.9;
@@ -17,6 +18,13 @@ const GLOW_COLOR: Record<string, [number, number, number]> = {
   tube: [0.9, 0.96, 1], tube_warm: [1, 0.72, 0.42], lamp: [1, 0.86, 0.66], neon_pink: [5.5, 0.9, 1.9], beacon: [1, 0.06, 0.04], lantern: [1, 0.72, 0.52],
   bulb: [1, 0.74, 0.46], spot: [1, 0.86, 0.68],
 };
+
+/** Percées faites après coup dans la rue calculée : le portail où s'engouffre le métro. */
+const GATES = /* glsl */ `
+{
+  float u = vStreet.x - 5.0 * sin( -vStreet.z / 24.0 );
+  if ( u < -3.0 && u > -4.9 && vStreet.y > ${(LINE.rail - 1.1).toFixed(2)} && vStreet.y < ${(LINE.rail + 4.5).toFixed(2)} && abs( vStreet.z + 0.2 * ( u + 3.9 ) + ${(LINE.s - 0.75).toFixed(2)} ) < 2.45 ) discard;
+}`;
 
 /** Neige posée sur tout ce qui regarde le ciel, dehors et hors des auvents. */
 const SNOWFALL = /* glsl */ `
@@ -45,7 +53,8 @@ function bakedLighting(m: THREE.MeshStandardMaterial, move = "") {
       .replace("#include <common>", `#include <common>\nvarying vec3 vStreet;\n${move && `uniform float uTime;\n${BREEZE}`}`)
       .replace("#include <project_vertex>", `${swayProject(move)}\nvStreet = street.xyz;`);
     s.fragmentShader = s.fragmentShader
-      .replace("#include <common>", `#include <common>\nvarying vec3 vStreet;\n${PULSE_GLSL}\n${SNOW_GLSL}`)
+      .replace("#include <common>", `#include <common>\nvarying vec3 vStreet;\n${PULSE_GLSL}\n${SNOW_GLSL}\n${TRAIN_GLSL}`)
+      .replace("#include <clipping_planes_fragment>", `#include <clipping_planes_fragment>${GATES}`)
       .replace("#include <normal_fragment_maps>", `#include <normal_fragment_maps>\n${SNOWFALL}`)
       .replace("#include <color_fragment>", "")
       .replace("#include <opaque_fragment>", `${SANITIZE}#include <opaque_fragment>`)
@@ -64,6 +73,7 @@ function bakedLighting(m: THREE.MeshStandardMaterial, move = "") {
         float relief = clamp( 1.0 + mix( 1.5, 0.5, indoor ) * ( dot( normal, L ) - dot( nonPerturbedNormal, L ) ), 0.25, 1.9 );
         // Un feu d'artifice éclaire d'en haut ce qui est dehors.
         baked += uFlash * ( 1.0 - indoor ) * ( 0.35 + 0.65 * max( inverseTransformDirection( normal, viewMatrix ).y, 0.0 ) );
+        baked += ( 1.0 - indoor ) * trainLight( vStreet, inverseTransformDirection( normal, viewMatrix ) );
         irradiance += baked * relief * PI;
         float lit = clamp( dot( baked, vec3( 0.4 ) ) * 3.0 + 0.12, 0.0, 1.0 );
         #if defined( USE_ENVMAP ) && defined( ENVMAP_TYPE_PMREM )
@@ -87,10 +97,11 @@ function lamp(m: THREE.MeshBasicMaterial | THREE.MeshStandardMaterial, move = ""
   m.onBeforeCompile = (s) => {
     feed(s);
     s.vertexShader = s.vertexShader
-      .replace("#include <common>", `#include <common>\nattribute vec2 aSeat;\nvarying float vPower;\n${PULSE_GLSL}\n${BREEZE}`)
-      .replace("#include <project_vertex>", `${swayProject(move)}\nvPower = power( aSeat );`);
+      .replace("#include <common>", `#include <common>\nattribute vec2 aSeat;\nvarying float vPower;\nvarying vec3 vStreet;\n${PULSE_GLSL}\n${BREEZE}`)
+      .replace("#include <project_vertex>", `${swayProject(move)}\nvPower = power( aSeat ) * greet( aSeat.x );\nvStreet = street.xyz;`);
     s.fragmentShader = s.fragmentShader
-      .replace("#include <common>", "#include <common>\nvarying float vPower;")
+      .replace("#include <common>", "#include <common>\nvarying float vPower;\nvarying vec3 vStreet;")
+      .replace("#include <clipping_planes_fragment>", `#include <clipping_planes_fragment>${GATES}`)
       .replace("#include <emissivemap_fragment>", "#include <emissivemap_fragment>\ntotalEmissiveRadiance *= vPower;")
       .replace("#include <opaque_fragment>", `${"emissive" in m ? "" : "outgoingLight *= vPower;\n"}${SANITIZE}#include <opaque_fragment>`);
   };
